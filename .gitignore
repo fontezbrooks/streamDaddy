@@ -6,3 +6,6 @@ node_modules/
 # scratch folders that local tools drop here
 .impeccable/
 .playwright-mcp/
+# Settings saved from the dashboard.
+.streamdaddy-settings*.json
+.streamdaddy-settings*.json.tmp

@@ -18,8 +18,38 @@ const alive = (state) => state.players.filter((player) => !player.out);
 const lastEvent = (state) => state.round?.feed.at(-1);
 const eventText = (event) => (event.type === 'drop' ? `${event.name} fell through!` : `${event.name}'s trapdoor rattles…`);
 
+const MIN_PLAYERS = 2;
+const TIMER_MS = 250;
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+// Countdowns use the server's time from the last update plus the time this page
+// has measured since, so a wrong clock on this computer does not matter.
+let latest = null;
+let latestAt = 0;
+const serverNow = () => latest.now + (performance.now() - latestAt);
+const clock = (ms) => {
+  const seconds = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+};
+
+const missing = (state) => MIN_PLAYERS - state.players.length;
+const needText = (state) => `Need ${plural(missing(state), 'more player')}`;
+
+function timerText(state) {
+  const now = serverNow();
+  // With too few players the countdown restarts or joining closes, so it is not called a start.
+  if (state.phase === 'joining') return `${missing(state) > 0 ? '' : 'Starts in '}${clock(state.joinEndsAt - now)}`;
+  if (state.phase === 'running') return `${clock(state.round.startedAt + state.round.durationMs - now)} left`;
+  if (state.phase === 'finished' && state.reopenAt) return `Next round in ${clock(state.reopenAt - now)}`;
+  return '';
+}
+const renderTimer = () => { if (latest) $('timer').textContent = timerText(latest); };
+
 function headline(state) {
-  if (state.phase === 'joining') return ['Type !join in chat', `${state.players.length} of ${state.maxPlayers} in`];
+  if (state.phase === 'joining') {
+    const count = state.players.length;
+    return ['Type !join in chat', missing(state) > 0 ? `${count} in. ${needText(state)}` : `${count} players in`];
+  }
   if (state.phase === 'running') {
     const event = lastEvent(state);
     return [`${alive(state).length} left`, event ? eventText(event) : 'The floor is creaking…'];
@@ -76,7 +106,7 @@ function renderOverlay(state) {
 // --- dashboard ---
 
 const PHASE_TEXT = {
-  idle: 'No round. Open joining when you are ready.',
+  idle: 'No round. Press Open round when you are ready.',
   joining: 'Joining is open. Viewers type !join in chat.',
   running: 'Round in progress.',
   finished: 'Round over.',
@@ -108,15 +138,33 @@ function renderTwitch(twitch = { status: 'unconfigured', message: 'Twitch sign-i
   $('twitch-disconnect').textContent = pending ? 'Cancel' : 'Disconnect';
 }
 
+const SETTING_FIELDS = { joinSeconds: 'set-join', roundSeconds: 'set-round', maxPlayers: 'set-limit' };
+let shownSettings = '';
+
+// Only when the saved settings change, so typing in the form is not undone by every update.
+function renderSettings(settings) {
+  const key = JSON.stringify(settings);
+  if (key === shownSettings) return;
+  shownSettings = key;
+  for (const [name, id] of Object.entries(SETTING_FIELDS)) $(id).value = settings[name];
+  $('set-auto').checked = settings.auto;
+}
+
 function renderDashboard(state) {
   renderTwitch(state.twitch);
+  renderSettings(state.settings);
+  $('youtube-warning').textContent = state.youtubeWarning ?? '';
+  $('youtube-warning').hidden = !state.youtubeWarning;
   const count = state.players.length;
-  $('phase').textContent = state.phase === 'finished' ? `Round over. ${state.winner.name} won.` : PHASE_TEXT[state.phase];
+  const waiting = state.phase === 'joining' && missing(state) > 0;
+  $('phase').textContent = state.phase === 'finished' ? `Round over. ${state.winner.name} won.`
+    : waiting ? `Joining is open. ${needText(state)} before a round can start; the countdown restarts a few times, then joining closes.`
+      : state.phase === 'idle' && state.notice ? `${state.notice} Press Open round to start again.` : PHASE_TEXT[state.phase];
   $('open').disabled = state.phase === 'running' || state.phase === 'joining';
-  $('start').disabled = state.phase !== 'joining' || count < 2;
+  $('start').disabled = state.phase !== 'joining' || count < MIN_PLAYERS;
   $('end').disabled = state.phase === 'idle';
   $('last-winner').textContent = state.lastWinner ? `${state.lastWinner.name} (${PLATFORM_LABELS[state.lastWinner.platform] ?? state.lastWinner.platform})` : 'none yet';
-  $('player-count').textContent = `(${count} of ${state.maxPlayers})`;
+  $('player-count').textContent = `(${count} in, ${state.settings.maxPlayers ? `the round starts at ${state.settings.maxPlayers}` : 'no limit'})`;
   $('players').replaceChildren(...state.players.map((player) => playerTile(player)));
   $('chats').replaceChildren(...state.chats.map((chat) => {
     const item = el('li', `chat ${chat.status}`);
@@ -154,6 +202,15 @@ function setUpDashboard() {
   $('open').addEventListener('click', () => act('open'));
   $('start').addEventListener('click', () => act('start'));
   $('end').addEventListener('click', () => act('end'));
+  $('settings').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    $('settings-saved').textContent = '';
+    const body = { auto: $('set-auto').checked };
+    for (const [name, id] of Object.entries(SETTING_FIELDS)) body[name] = Number($(id).value);
+    await act('settings', body, 'settings-error');
+    // A refused value stays in the form so it can be corrected; the server kept the old settings.
+    if (!$('settings-error').textContent) $('settings-saved').textContent = 'Saved.';
+  });
   $('sim-join').addEventListener('submit', (event) => {
     event.preventDefault();
     act('sim-join', { count: Number($('sim-count').value) });
@@ -184,7 +241,10 @@ function connect() {
     if (bootId && state.bootId !== bootId && view === 'dashboard') return location.reload();
     bootId = state.bootId;
     setConnected(true);
+    latest = state;
+    latestAt = performance.now();
     render(state);
+    renderTimer();
   };
   source.onerror = () => {
     setConnected(false);
@@ -196,4 +256,5 @@ function connect() {
 }
 
 if (view === 'dashboard') setUpDashboard();
+setInterval(renderTimer, TIMER_MS);
 connect();

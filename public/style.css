@@ -21,6 +21,8 @@ ul { padding: 0; list-style: none; }
 .tag { font-size: max(11px, 0.6em); font-weight: 700; padding: 0.15em 0.45em; border-radius: 0.4em; background: #0006; color: var(--muted); }
 .tag.twitch { color: #c9a6ff; }
 .tag.youtube { color: #ff9a9a; }
+.timer { font-weight: 800; font-variant-numeric: tabular-nums; color: var(--gold); }
+.timer:empty { display: none; }
 
 /* --- player tiles (full view and dashboard list) --- */
 .tile {
@@ -38,6 +40,7 @@ body[data-view='full'] { min-height: 100vh; background: radial-gradient(circle a
 .banner { text-align: center; margin-bottom: 3vh; }
 .banner h1 { font-size: 3.2em; line-height: 1.1; }
 .banner #sub { font-size: 1.3em; color: var(--muted); min-height: 1.4em; }
+.banner .timer { font-size: 1.6em; min-height: 1.4em; }
 body[data-phase='finished'] .banner h1 { color: var(--gold); }
 .progress { height: 0.4em; margin: 1.2vh auto 0; max-width: 60vw; border-radius: 1em; background: #fff2; overflow: hidden; }
 #progress-bar { height: 100%; width: 100%; background: var(--hot); transform-origin: left; transform: scaleX(0); }
@@ -55,10 +58,14 @@ body[data-view='full'] .tile.drop { animation: fall 0.8s ease-in both; }
 /* --- overlay: transparent page, one readable panel, sized for about 400x300 --- */
 body[data-view='overlay'] { background: transparent; padding: 10px; font-size: 18px; overflow: hidden; }
 .panel { max-width: 380px; padding: 14px 16px; border-radius: 16px; background: #15101fe6; border: 2px solid var(--plank-edge); text-shadow: 0 1px 2px #000; }
+.topline { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.topline .timer { font-size: 19px; white-space: nowrap; }
 .panel h1 { font-size: 34px; line-height: 1.1; margin: 4px 0; overflow-wrap: anywhere; }
 .panel #sub { font-size: 19px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 body[data-view='overlay'][data-phase='finished'] .panel { border-color: var(--gold); }
-body[data-view='overlay'][data-phase='finished'] .panel h1 { color: var(--gold); }
+body[data-view='overlay'][data-phase='finished'] .topline { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.topline .timer { font-size: 19px; white-space: nowrap; }
+.panel h1 { color: var(--gold); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .chips:empty { display: none; }
 .chip { padding: 3px 9px; border-radius: 999px; background: var(--plank); border: 1px solid var(--plank-edge); font-size: 15px; font-weight: 700; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -95,3 +102,6 @@ a { color: var(--gold); }
 .steps li { margin: 4px 0; }
 .code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 1.6rem; letter-spacing: 0.15em; color: var(--gold); padding: 0 0.3em; }
 #twitch-message { color: var(--ink); }
+body[data-view='dashboard'] .timer { font-size: 1.15rem; margin-bottom: 10px; }
+label.check { display: flex; align-items: center; gap: 8px; font-size: 1rem; color: var(--ink); }
+.warning { color: var(--gold); font-weight: 700; margin: 8px 0; }
