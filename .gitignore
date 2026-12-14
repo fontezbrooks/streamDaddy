@@ -1,0 +1,8 @@
+node_modules/
+.env
+# Twitch sign-in saved by the Connect Twitch button. Never commit.
+.twitch-tokens*.json
+.twitch-tokens*.json.tmp
+# scratch folders that local tools drop here
+.impeccable/
+.playwright-mcp/

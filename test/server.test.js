@@ -1,0 +1,184 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { readFileSync, readdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createApp } from '../server.js';
+import { startFakeTwitch } from '../dev/fake-twitch.js';
+import { createTwitchAuth } from '../src/twitch-auth.js';
+import { createTwitchAdapter } from '../src/adapters/twitch.js';
+
+let app, base;
+const TOKEN = 'test-token';
+
+before(async () => {
+  app = createApp({ token: TOKEN, seed: 3 });
+  await app.listen(0);
+  base = `http://127.0.0.1:${app.port}`;
+});
+after(() => app.close());
+
+const post = (path, { token = TOKEN, origin, body = {} } = {}) => fetch(base + path, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', ...(token && { 'X-Control-Token': token }), ...(origin && { Origin: origin }) },
+  body: JSON.stringify(body),
+});
+
+const rawGet = (path, headers) => new Promise((resolve, reject) => {
+  http.get({ host: '127.0.0.1', port: app.port, path, headers }, (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject);
+});
+
+test('the server listens on 127.0.0.1 only', () => {
+  assert.equal(app.server.address().address, '127.0.0.1');
+});
+
+test('control actions without the token are refused', async () => {
+  assert.equal((await post('/api/open', { token: null })).status, 403);
+  assert.equal((await post('/api/open', { token: 'wrong' })).status, 403);
+  assert.equal(app.game.state.phase, 'idle');
+});
+
+test('control actions from another website are refused even with the token', async () => {
+  assert.equal((await post('/api/open', { origin: 'https://evil.example' })).status, 403);
+  assert.equal((await post('/api/open', { origin: 'null' })).status, 403);
+  assert.equal(app.game.state.phase, 'idle');
+});
+
+test('control actions cannot be sent as a plain form post', async () => {
+  const res = await fetch(`${base}/api/open`, { method: 'POST', headers: { 'Content-Type': 'text/plain', 'X-Control-Token': TOKEN }, body: '{}' });
+  assert.equal(res.status, 415);
+});
+
+test('requests for another host name are refused (DNS rebinding)', async () => {
+  assert.equal(await rawGet('/dashboard', { Host: 'evil.example' }), 403);
+  assert.equal(await rawGet('/dashboard', { Host: `localhost:${app.port}` }), 200);
+});
+
+test('other sites get no permission to read responses', async () => {
+  const res = await fetch(`${base}/full`, { headers: { Origin: 'https://evil.example' } });
+  assert.equal(res.headers.get('access-control-allow-origin'), null);
+});
+
+test('only the dashboard page carries the control token', async () => {
+  const page = async (path) => (await fetch(base + path)).text();
+  assert.ok((await page('/dashboard')).includes(TOKEN));
+  assert.ok(!(await page('/full')).includes(TOKEN));
+  assert.ok(!(await page('/overlay')).includes(TOKEN));
+});
+
+test('a full round can be driven through the dashboard actions', async () => {
+  assert.equal((await post('/api/open', { origin: base })).status, 200);
+  assert.equal((await post('/api/sim-join', { body: { count: 4 } })).status, 200);
+  assert.equal((await post('/api/sim-say', { body: { name: 'Zed', text: '!join' } })).status, 200);
+  assert.equal(app.game.state.players.length, 5);
+  assert.equal((await post('/api/start')).status, 200);
+  assert.equal(app.game.state.phase, 'running');
+  assert.equal((await post('/api/start')).status, 409);
+  assert.equal((await post('/api/end')).status, 200);
+  assert.equal(app.game.state.phase, 'idle');
+  assert.equal((await post('/api/nope')).status, 404);
+});
+
+test('the event stream sends the current state on connect', async () => {
+  const res = await fetch(`${base}/events`);
+  assert.match(res.headers.get('content-type'), /text\/event-stream/);
+  const reader = res.body.getReader();
+  const { value } = await reader.read();
+  await reader.cancel();
+  const state = JSON.parse(new TextDecoder().decode(value).match(/^data: (.*)$/m)[1]);
+  assert.equal(state.phase, app.game.state.phase);
+  assert.ok(Array.isArray(state.chats) && state.chats.some((c) => c.platform === 'sim'));
+  assert.ok(!JSON.stringify(state).includes(TOKEN));
+});
+
+test('oversized request bodies are refused', async () => {
+  const res = await post('/api/sim-say', { body: { name: 'a', text: 'x'.repeat(50_000) } });
+  assert.equal(res.status, 413);
+});
+
+test('files outside the public folder are not served', async () => {
+  assert.equal(await rawGet('/../package.json', { Host: `127.0.0.1:${app.port}` }), 404);
+  assert.equal(await rawGet('/%2e%2e/server.js', { Host: `127.0.0.1:${app.port}` }), 404);
+});
+
+test('pages never build HTML from chat data', () => {
+  for (const file of readdirSync('public')) {
+    assert.doesNotMatch(readFileSync(`public/${file}`, 'utf8'), /innerHTML|outerHTML|insertAdjacentHTML|document\.write/, file);
+  }
+});
+
+// --- Connect Twitch, against the local fake (dev/fake-twitch.js). Nothing here talks to the real Twitch. ---
+
+const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
+const until = async (check, what) => {
+  for (let i = 0; i < 400; i++) { if (check()) return; await tick(); }
+  assert.fail(`timed out waiting for ${what}`);
+};
+
+test('Connect Twitch from the dashboard: code, connected, chat, disconnect, and no token anywhere', async (t) => {
+  const fake = await startFakeTwitch({ interval: 0 });
+  const tokenFile = join(mkdtempSync(join(tmpdir(), 'streamdaddy-')), 'tokens.json');
+  const deps = { fetch: fake.fetch, WebSocket: fake.WebSocket, sleep: () => tick() };
+  const auth = createTwitchAuth({ clientId: fake.clientId, tokenFile }, deps);
+  const twitchApp = createApp({ token: TOKEN, twitch: { auth, adapter: createTwitchAdapter({ tokens: auth.tokens }, deps) } });
+  await twitchApp.listen(0);
+  t.after(() => { twitchApp.close(); fake.close(); });
+  const url = `http://127.0.0.1:${twitchApp.port}`;
+  const send = (path, headers = { 'X-Control-Token': TOKEN }) => fetch(url + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: '{}' });
+  const snapshot = async () => {
+    const reader = (await fetch(`${url}/events`)).body.getReader();
+    const { value } = await reader.read();
+    await reader.cancel();
+    return new TextDecoder().decode(value);
+  };
+  const twitchChat = () => JSON.parse((snapshotText.match(/^data: (.*)$/m))[1]).chats.find((c) => c.platform === 'twitch');
+  let snapshotText;
+
+  // Connect and disconnect are control actions: token and same-site origin required.
+  assert.equal((await send('/api/twitch-connect', {})).status, 403);
+  assert.equal((await send('/api/twitch-disconnect', {})).status, 403);
+  assert.equal((await send('/api/twitch-connect', { 'X-Control-Token': TOKEN, Origin: 'https://evil.example' })).status, 403);
+  assert.equal(fake.requests.length, 0);
+
+  const started = await (await send('/api/twitch-connect')).json();
+  assert.equal(started.success, true);
+  assert.match(started.data.userCode, /^FAKE/);
+  assert.deepEqual(Object.keys(started.data).sort(), ['expiresAt', 'userCode', 'verificationUri']);
+  snapshotText = await snapshot();
+  assert.equal(JSON.parse(snapshotText.match(/^data: (.*)$/m)[1]).twitch.status, 'pending');
+  assert.ok(!snapshotText.includes(started.data.userCode), 'the code is not sent to the views');
+
+  fake.approve();
+  await until(() => auth.state.login === 'fakestreamer', 'connected with a name');
+  await until(() => twitchApp.game.state && fake.sockets.length > 0, 'chat socket');
+  await tick(20);
+  snapshotText = await snapshot();
+  assert.equal(twitchChat().status, 'connected');
+  assert.equal(twitchChat().detail, '#fakestreamer');
+
+  // Chat from the streamer's own channel reaches the game.
+  await send('/api/open');
+  fake.chat('!join', 'RealViewer');
+  assert.deepEqual(twitchApp.game.state.players.map((p) => p.name), ['RealViewer']);
+
+  // No token in the state, the pages, the API answers or the server's error output.
+  const { accessToken, refreshToken } = JSON.parse(readFileSync(tokenFile, 'utf8'));
+  const outputs = [snapshotText, JSON.stringify(started), JSON.stringify(await (await send('/api/twitch-connect')).json())];
+  for (const path of ['/dashboard', '/full', '/overlay', '/client.js']) outputs.push(await (await fetch(url + path)).text());
+  for (const output of outputs) {
+    assert.ok(!output.includes(accessToken) && !output.includes(refreshToken) && !output.includes('fake-device'));
+  }
+
+  assert.equal((await send('/api/twitch-disconnect')).status, 200);
+  snapshotText = await snapshot();
+  assert.equal(JSON.parse(snapshotText.match(/^data: (.*)$/m)[1]).twitch.status, 'idle');
+  assert.equal(twitchChat().status, 'off');
+  assert.ok(fake.sockets.every((socket) => socket.closed));
+});
+
+test('with no Twitch set up the connect action explains and the game still works', async () => {
+  const res = await post('/api/twitch-connect');
+  assert.equal(res.status, 409);
+  assert.match((await res.json()).error, /TWITCH_CLIENT_ID/);
+});

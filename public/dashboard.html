@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="control-token" content="__CONTROL_TOKEN__">
+  <title>streamDaddy dashboard</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/client.js" defer></script>
+</head>
+<body data-view="dashboard">
+  <header>
+    <h1>streamDaddy <small>Trapdoors</small></h1>
+    <p id="conn" role="status">Connecting…</p>
+  </header>
+
+  <main>
+    <section aria-labelledby="round-title">
+      <h2 id="round-title">Round</h2>
+      <p id="phase" class="phase" role="status"></p>
+      <div class="row">
+        <button id="open" type="button">Open joining</button>
+        <button id="start" type="button" class="primary">Start round</button>
+        <button id="end" type="button" class="danger">End round</button>
+      </div>
+      <p id="error" class="error" role="alert"></p>
+      <p>Last winner: <strong id="last-winner">none yet</strong></p>
+    </section>
+
+    <section aria-labelledby="chats-title">
+      <h2 id="chats-title">Connected chats</h2>
+      <ul id="chats" class="chats"></ul>
+    </section>
+
+    <section aria-labelledby="twitch-title">
+      <h2 id="twitch-title">Twitch sign-in</h2>
+      <p id="twitch-status" class="phase" role="status"></p>
+      <ol id="twitch-steps" class="steps" hidden>
+        <li>Open <a id="twitch-link" target="_blank" rel="noopener noreferrer">Twitch's sign-in page</a> and sign in as the streamer.</li>
+        <li>Check that Twitch shows this code, then approve: <strong id="twitch-code" class="code"></strong></li>
+        <li>Come back here. <span id="twitch-expiry"></span></li>
+      </ol>
+      <div class="row">
+        <button id="twitch-connect" type="button" class="primary">Connect Twitch</button>
+        <button id="twitch-disconnect" type="button" hidden>Disconnect</button>
+      </div>
+      <p id="twitch-message" class="hint" role="status"></p>
+      <p id="twitch-error" class="error" role="alert"></p>
+    </section>
+
+    <section aria-labelledby="sim-title">
+      <h2 id="sim-title">Simulator</h2>
+      <p class="hint">Fake chatters, for trying the game with no accounts. They only count while joining is open.</p>
+      <form id="sim-join" class="row">
+        <label>How many <input id="sim-count" type="number" min="1" max="50" value="8"></label>
+        <button type="submit">Add fake chatters</button>
+      </form>
+      <form id="sim-say" class="row">
+        <label>Name <input id="sim-name" type="text" maxlength="60" value="Tester"></label>
+        <label>Message <input id="sim-text" type="text" maxlength="200" value="!join"></label>
+        <button type="submit">Send as chatter</button>
+      </form>
+    </section>
+
+    <section aria-labelledby="players-title">
+      <h2 id="players-title">Players <span id="player-count"></span></h2>
+      <ul id="players" class="players"></ul>
+    </section>
+
+    <section aria-labelledby="obs-title">
+      <h2 id="obs-title">OBS browser sources</h2>
+      <ul>
+        <li>Full view (1920×1080): <a href="/full" target="_blank" rel="noopener"><code id="full-url">/full</code></a></li>
+        <li>Overlay (400×300, transparent): <a href="/overlay" target="_blank" rel="noopener"><code id="overlay-url">/overlay</code></a></li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>
