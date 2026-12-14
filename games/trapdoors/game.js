@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto';
-import { createRng, shuffle } from './rng.js';
+import { createRng, shuffle } from '../../shared/rng.js';
 
 export const MIN_ROUND_MS = 60_000;
 /** The default longest round. The dashboard's round length setting replaces it. */
