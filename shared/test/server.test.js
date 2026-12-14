@@ -4,12 +4,15 @@ import http from 'node:http';
 import { readFileSync, readdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createApp } from '../server.js';
+import { fileURLToPath } from 'node:url';
+import { createApp, SETTINGS_FILE, OLD_TWITCH_TOKEN_FILE } from '../server.js';
 import { startFakeTwitch } from '../dev/fake-twitch.js';
-import { createTwitchAuth } from '../src/twitch-auth.js';
-import { createTwitchAdapter } from '../src/adapters/twitch.js';
+import { createTwitchAuth } from '../twitch-auth.js';
+import { createTwitchAdapter } from '../adapters/twitch.js';
 
 let app, base;
+const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const PAGES = join(REPO_ROOT, 'games', 'trapdoors', 'public');
 const TOKEN = 'test-token';
 
 before(async () => {
@@ -103,8 +106,8 @@ test('files outside the public folder are not served', async () => {
 });
 
 test('pages never build HTML from chat data', () => {
-  for (const file of readdirSync('public')) {
-    assert.doesNotMatch(readFileSync(`public/${file}`, 'utf8'), /innerHTML|outerHTML|insertAdjacentHTML|document\.write/, file);
+  for (const file of readdirSync(PAGES)) {
+    assert.doesNotMatch(readFileSync(join(PAGES, file), 'utf8'), /innerHTML|outerHTML|insertAdjacentHTML|document\.write/, file);
   }
 });
 
@@ -301,4 +304,11 @@ test('YouTube with auto rounds: the dashboard is warned when the free quota woul
 
   const none = await appWith(t, { settings: { auto: true } });
   assert.equal((await none.state()).youtubeWarning, null, 'YouTube is not set up');
+});
+
+// A streamer's saved settings and older sign-in are found by these paths; moving them would lose both.
+test('saved settings and the older sign-in file stay in the repo root', () => {
+  assert.ok(readdirSync(REPO_ROOT).includes('README.md'), 'the repo root');
+  assert.equal(SETTINGS_FILE, join(REPO_ROOT, '.streamdaddy-settings.json'));
+  assert.equal(OLD_TWITCH_TOKEN_FILE, join(REPO_ROOT, '.twitch-tokens.json'));
 });
