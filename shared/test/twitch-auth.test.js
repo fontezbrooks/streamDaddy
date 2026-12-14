@@ -5,8 +5,8 @@ import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync, readdir
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startFakeTwitch } from '../dev/fake-twitch.js';
-import { createTwitchAuth } from '../src/twitch-auth.js';
-import { createTwitchAdapter } from '../src/adapters/twitch.js';
+import { createTwitchAuth } from '../twitch-auth.js';
+import { createTwitchAdapter } from '../adapters/twitch.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -281,7 +281,7 @@ test('when the file cannot be written the sign-in still works and the streamer i
 // --- the saved sign-in lives in the user's own settings folder ---
 
 test('the settings folder is the right one for each operating system', async () => {
-  const { userSettingsDir } = await import('../src/twitch-auth.js');
+  const { userSettingsDir } = await import('../twitch-auth.js');
   assert.equal(userSettingsDir({ platform: 'darwin', env: {}, home: '/Users/sam' }), '/Users/sam/Library/Application Support/streamDaddy');
   assert.equal(userSettingsDir({ platform: 'win32', env: { APPDATA: 'C:\\Users\\sam\\AppData\\Roaming' }, home: 'C:\\Users\\sam' }), join('C:\\Users\\sam\\AppData\\Roaming', 'streamDaddy'));
   assert.equal(userSettingsDir({ platform: 'win32', env: {}, home: '/home/sam' }), join('/home/sam', 'AppData', 'Roaming', 'streamDaddy'));
@@ -290,7 +290,7 @@ test('the settings folder is the right one for each operating system', async () 
 });
 
 test('an existing sign-in is carried over to the new place, private, and still signs in', async () => {
-  const { moveSavedSignIn } = await import('../src/twitch-auth.js');
+  const { moveSavedSignIn } = await import('../twitch-auth.js');
   const auth = make();
   await connectAndApprove(auth);
   const before = readFileSync(tokenFile, 'utf8');
@@ -311,7 +311,7 @@ test('an existing sign-in is carried over to the new place, private, and still s
 });
 
 test('moving the sign-in never overwrites one already in the new place', async () => {
-  const { moveSavedSignIn } = await import('../src/twitch-auth.js');
+  const { moveSavedSignIn } = await import('../twitch-auth.js');
   const newFile = join(dir, 'new', 'twitch-tokens.json');
   await moveSavedSignIn(tokenFile, newFile); // nothing to move: the folder is made, no file appears
   assert.equal(existsSync(newFile), false);
@@ -323,7 +323,7 @@ test('moving the sign-in never overwrites one already in the new place', async (
 });
 
 test('if the new place cannot be written the sign-in stays where it was and keeps working', async () => {
-  const { moveSavedSignIn } = await import('../src/twitch-auth.js');
+  const { moveSavedSignIn } = await import('../twitch-auth.js');
   writeFileSync(tokenFile, 'KEEP');
   writeFileSync(join(dir, 'blocker'), ''); // a file where the folder should go
   assert.equal(await moveSavedSignIn(tokenFile, join(dir, 'blocker', 'twitch-tokens.json')), tokenFile);

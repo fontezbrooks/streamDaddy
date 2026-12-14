@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSimulator } from '../src/adapters/simulator.js';
-import { createTwitchAdapter, parseTwitchFrame } from '../src/adapters/twitch.js';
-import { createYouTubeAdapter, parseYouTubeItem } from '../src/adapters/youtube.js';
+import { createSimulator } from '../adapters/simulator.js';
+import { createTwitchAdapter, parseTwitchFrame } from '../adapters/twitch.js';
+import { createYouTubeAdapter, parseYouTubeItem } from '../adapters/youtube.js';
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const json = (body, status = 200) => ({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) });
@@ -305,7 +305,7 @@ test('YouTube adapter reports a video with no live chat, without leaking the key
 });
 
 test('YouTube quota: how many hours the free 10,000 units last', async () => {
-  const { quotaHours } = await import('../src/adapters/youtube.js');
+  const { quotaHours } = await import('../adapters/youtube.js');
   // 5 units a read, a read every 5 seconds while joining is open.
   assert.equal(quotaHours(60, 60).toFixed(2), '2.78'); // joining never closes
   assert.equal(quotaHours(60, 130).toFixed(1), '6.0'); // 1 min joining, 1 min round, 10 s winner
