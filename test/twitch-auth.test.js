@@ -1,0 +1,279 @@
+// Everything here runs against dev/fake-twitch.js, a local stand-in. Nothing talks to the real Twitch.
+import { test, before, after, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { startFakeTwitch } from '../dev/fake-twitch.js';
+import { createTwitchAuth } from '../src/twitch-auth.js';
+import { createTwitchAdapter } from '../src/adapters/twitch.js';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
+const until = async (check, what = 'condition') => {
+  for (let i = 0; i < 400; i++) { if (check()) return; await tick(); }
+  assert.fail(`timed out waiting for ${what}`);
+};
+
+let fake, dir, tokenFile, clock;
+before(async () => { fake = await startFakeTwitch({ interval: 0 }); });
+after(() => fake.close());
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'streamdaddy-'));
+  tokenFile = join(dir, 'tokens.json');
+  clock = Date.now();
+  fake.down = false;
+  fake.requests.length = 0;
+  fake.devices.clear();
+  fake.revokeAll();
+});
+
+const make = (config = {}, deps = {}) => createTwitchAuth(
+  { clientId: fake.clientId, tokenFile, ...config },
+  { fetch: fake.fetch, sleep: () => tick(), now: () => clock, ...deps },
+);
+const saved = () => JSON.parse(readFileSync(tokenFile, 'utf8'));
+const connectAndApprove = async (auth) => {
+  const started = await auth.connect();
+  assert.equal(started.ok, true);
+  fake.approve();
+  await until(() => auth.state.status === 'connected', 'connected');
+  return started.data;
+};
+
+test('with no client ID the button says what is missing and nothing is sent', async () => {
+  const auth = make({ clientId: '' });
+  assert.equal(auth.state.status, 'unconfigured');
+  assert.match(auth.state.message, /TWITCH_CLIENT_ID/);
+  const result = await auth.connect();
+  assert.equal(result.ok, false);
+  assert.match(result.error, /TWITCH_CLIENT_ID/);
+  assert.equal(fake.requests.length, 0);
+});
+
+test('TWITCH_ACCESS_TOKEN wins: the button is off and explains why', async () => {
+  const auth = make({ manualToken: 'MANUAL' });
+  assert.equal(auth.state.status, 'manual');
+  assert.match(auth.state.message, /TWITCH_ACCESS_TOKEN/);
+  assert.equal((await auth.connect()).ok, false);
+  assert.equal(fake.requests.length, 0);
+});
+
+test('connect asks Twitch for a code with only the chat scope, then waits', async () => {
+  const auth = make();
+  const result = await auth.connect();
+  assert.equal(result.ok, true);
+  assert.match(result.data.userCode, /^FAKE/);
+  assert.match(result.data.verificationUri, /^https:\/\/www\.twitch\.tv\/activate/);
+  assert.equal(auth.state.status, 'pending');
+  assert.deepEqual(fake.requests[0], { path: '/oauth2/device', params: { client_id: fake.clientId, scopes: 'user:read:chat' }, token: '' });
+  // The code is for the dashboard only: it is not in the state every view receives.
+  assert.ok(!JSON.stringify(auth.state).includes(result.data.userCode));
+  // Pressing the button again shows the same code instead of starting over.
+  assert.deepEqual((await auth.connect()).data, result.data);
+  assert.equal(fake.requests.filter((r) => r.path === '/oauth2/device').length, 1);
+  await auth.disconnect();
+});
+
+test('after approval the tokens are saved in one private file and never appear in the state', async () => {
+  const auth = make();
+  await connectAndApprove(auth);
+  const file = saved();
+  assert.match(file.accessToken, /^fake-access-/);
+  assert.match(file.refreshToken, /^fake-refresh-/);
+  assert.equal(file.clientId, fake.clientId);
+  if (process.platform !== 'win32') assert.equal(statSync(tokenFile).mode & 0o777, 0o600);
+  assert.deepEqual(readdirSync(dir), ['tokens.json'], 'no temporary file is left behind');
+  assert.equal(auth.tokens.get(), file.accessToken);
+  const state = JSON.stringify(auth.state);
+  assert.ok(!state.includes(file.accessToken) && !state.includes(file.refreshToken) && !state.includes('fake-device'));
+  const poll = fake.requests.find((r) => r.path === '/oauth2/token');
+  assert.equal(poll.params.grant_type, 'urn:ietf:params:oauth:grant-type:device_code');
+  assert.equal(poll.params.scopes, 'user:read:chat');
+  assert.equal(poll.params.client_secret, undefined);
+});
+
+test('a refused sign-in says so in plain words', async () => {
+  const auth = make();
+  await auth.connect();
+  fake.deny();
+  await until(() => auth.state.status === 'idle', 'idle');
+  assert.match(auth.state.message, /refused/i);
+  assert.equal(existsSync(tokenFile), false);
+});
+
+test('a code that Twitch no longer accepts says it ran out', async () => {
+  const auth = make();
+  await auth.connect();
+  fake.expireCode();
+  await until(() => auth.state.status === 'idle', 'idle');
+  assert.match(auth.state.message, /code ran out/i);
+});
+
+test('a code that passes its time limit stops being polled', async () => {
+  const auth = make();
+  await auth.connect();
+  clock += 31 * 60 * 1000;
+  await until(() => auth.state.status === 'idle', 'idle');
+  assert.match(auth.state.message, /code ran out/i);
+  const polls = fake.requests.length;
+  await tick(30);
+  assert.equal(fake.requests.length, polls);
+});
+
+test('cancel stops the waiting', async () => {
+  const auth = make();
+  await auth.connect();
+  await auth.disconnect();
+  assert.equal(auth.state.status, 'idle');
+  fake.approve();
+  await tick(30);
+  assert.equal(auth.state.status, 'idle');
+  assert.equal(existsSync(tokenFile), false);
+});
+
+test('no network when connecting gives a plain message', async () => {
+  const auth = make({}, { fetch: async () => { throw new TypeError('fetch failed'); } });
+  const result = await auth.connect();
+  assert.equal(result.ok, false);
+  assert.match(result.error, /could not reach twitch/i);
+  assert.equal(auth.state.status, 'idle');
+});
+
+test('a wrong client ID gives a plain message', async () => {
+  const result = await make({ clientId: 'someone-else' }).connect();
+  assert.equal(result.ok, false);
+  assert.match(result.error, /TWITCH_CLIENT_ID/);
+});
+
+test('a network failure while waiting is ridden out', async () => {
+  const auth = make();
+  await auth.connect();
+  fake.down = true;
+  await until(() => /trouble reaching twitch/i.test(auth.state.message), 'trouble message');
+  assert.equal(auth.state.status, 'pending');
+  fake.down = false;
+  fake.approve();
+  await until(() => auth.state.status === 'connected', 'connected');
+  assert.equal(auth.state.message, '');
+});
+
+test('refresh saves the new refresh token before the new access token is used', async () => {
+  const usedBeforeSaved = [];
+  const watchingFetch = (url, init) => {
+    const token = (init?.headers?.Authorization ?? '').replace(/^(OAuth|Bearer) /, '');
+    if (token && saved().accessToken !== token) usedBeforeSaved.push(token);
+    return fake.fetch(url, init);
+  };
+  const auth = make({}, { fetch: watchingFetch });
+  await connectAndApprove(auth);
+  const first = saved();
+  fake.expireAccess();
+
+  // The adapter finds the token dead (401), refreshes, and carries on.
+  const adapter = createTwitchAdapter({ tokens: auth.tokens }, { fetch: watchingFetch, WebSocket: fake.WebSocket });
+  const statuses = [];
+  await adapter.start(() => {}, (s) => statuses.push(s));
+  await until(() => statuses.at(-1)?.status === 'connected', 'adapter connected');
+  adapter.stop();
+
+  const second = saved();
+  assert.notEqual(second.refreshToken, first.refreshToken);
+  assert.notEqual(second.accessToken, first.accessToken);
+  assert.equal(auth.tokens.get(), second.accessToken);
+  assert.deepEqual(usedBeforeSaved, []);
+  const refresh = fake.requests.find((r) => r.params.grant_type === 'refresh_token');
+  assert.deepEqual(refresh.params, { client_id: fake.clientId, grant_type: 'refresh_token', refresh_token: first.refreshToken });
+  assert.equal(auth.state.login, 'fakestreamer');
+  assert.equal(saved().login, 'fakestreamer');
+});
+
+test('two refreshes at once spend the one-time refresh token only once', async () => {
+  const auth = make();
+  await connectAndApprove(auth);
+  await Promise.all([auth.tokens.refresh(), auth.tokens.refresh(), auth.tokens.refresh()]);
+  assert.equal(fake.requests.filter((r) => r.params.grant_type === 'refresh_token').length, 1);
+  assert.equal(auth.state.status, 'connected');
+});
+
+test('the saved sign-in is picked up after a restart', async () => {
+  await connectAndApprove(make());
+  const again = make();
+  assert.equal(again.state.status, 'idle');
+  await again.load();
+  assert.equal(again.state.status, 'connected');
+  assert.equal(again.tokens.get(), saved().accessToken);
+});
+
+test('a saved sign-in from another client ID is ignored', async () => {
+  await connectAndApprove(make());
+  const other = make({ clientId: 'another-app' });
+  await other.load();
+  assert.equal(other.state.status, 'idle');
+  assert.equal(other.tokens.get(), null);
+});
+
+test('a damaged token file is reported, not crashed on', async () => {
+  writeFileSync(tokenFile, '{not json');
+  const auth = make();
+  await auth.load();
+  assert.equal(auth.state.status, 'idle');
+  assert.match(auth.state.message, /could not be read/i);
+});
+
+test('a revoked sign-in asks to connect again and deletes the file', async () => {
+  const auth = make();
+  await connectAndApprove(auth);
+  const old = saved();
+  fake.revokeAll();
+  await assert.rejects(auth.tokens.refresh(), (error) => error.fatal === true && !error.message.includes(old.refreshToken));
+  assert.equal(auth.state.status, 'idle');
+  assert.match(auth.state.message, /no longer accepts/i);
+  assert.match(auth.state.message, /Connect Twitch/);
+  assert.equal(existsSync(tokenFile), false);
+  assert.equal(auth.tokens.get(), null);
+});
+
+test('a sign-in unused for 30 days says it ran out and asks to connect again', async () => {
+  const auth = make();
+  await connectAndApprove(auth);
+  fake.revokeAll(); // what Twitch does to a Public app's refresh token after 30 days
+  clock += 31 * DAY_MS;
+  await assert.rejects(auth.tokens.refresh(), { fatal: true });
+  assert.match(auth.state.message, /30 days/);
+  assert.match(auth.state.message, /Connect Twitch/);
+  assert.equal(existsSync(tokenFile), false);
+});
+
+test('a network failure during refresh keeps the sign-in', async () => {
+  const auth = make();
+  await connectAndApprove(auth);
+  const before = saved();
+  fake.down = true;
+  await assert.rejects(auth.tokens.refresh(), (error) => !error.fatal);
+  assert.equal(auth.state.status, 'connected');
+  assert.deepEqual(saved(), before);
+  fake.down = false;
+  await auth.tokens.refresh();
+  assert.notEqual(saved().refreshToken, before.refreshToken);
+});
+
+test('disconnect revokes the token at Twitch, deletes the file and stops', async () => {
+  const auth = make();
+  await connectAndApprove(auth);
+  const { accessToken } = saved();
+  assert.deepEqual(await auth.disconnect(), { ok: true });
+  assert.equal(auth.state.status, 'idle');
+  assert.equal(auth.tokens.get(), null);
+  assert.equal(existsSync(tokenFile), false);
+  assert.deepEqual(fake.requests.at(-1), { path: '/oauth2/revoke', params: { client_id: fake.clientId, token: accessToken }, token: '' });
+  assert.equal(fake.accessTokens.has(accessToken), false);
+});
+
+test('when the file cannot be written the sign-in still works and the streamer is told', async () => {
+  rmSync(dir, { recursive: true });
+  const auth = make();
+  await connectAndApprove(auth);
+  assert.match(auth.state.message, /could not be saved/i);
+  assert.ok(auth.tokens.get());
+});
