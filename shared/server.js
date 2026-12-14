@@ -4,11 +4,11 @@ import { readFileSync } from 'node:fs';
 import { readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createGame, checkSettings, MIN_ROUND_MS, WINNER_PAUSE_MS } from './src/game.js';
-import { createSimulator } from './src/adapters/simulator.js';
-import { createTwitchAdapter } from './src/adapters/twitch.js';
-import { createYouTubeAdapter, quotaHours } from './src/adapters/youtube.js';
-import { createTwitchAuth, moveSavedSignIn, userSettingsDir } from './src/twitch-auth.js';
+import { createGame, checkSettings, MIN_ROUND_MS, WINNER_PAUSE_MS } from '../games/trapdoors/game.js';
+import { createSimulator } from './adapters/simulator.js';
+import { createTwitchAdapter } from './adapters/twitch.js';
+import { createYouTubeAdapter, quotaHours } from './adapters/youtube.js';
+import { createTwitchAuth, moveSavedSignIn, userSettingsDir } from './twitch-auth.js';
 
 const HOST = '127.0.0.1';
 const DEFAULT_PORT = 4747;
@@ -18,15 +18,17 @@ const MAX_SIM_JOIN = 50;
 const MAX_SIM_FIELD = 300;
 const SSE_RETRY_MS = 2_000;
 const TOKEN_PLACEHOLDER = '__CONTROL_TOKEN__';
-const PUBLIC_DIR = new URL('./public/', import.meta.url);
+// The repo root, one folder up. A streamer's saved settings and older sign-in file are there and must stay there.
+const REPO_ROOT = new URL('../', import.meta.url);
+const PUBLIC_DIR = new URL('games/trapdoors/public/', REPO_ROOT);
 // The streamDaddy Twitch application (client type Public). A client ID is
 // public, not a secret: it only names the app on Twitch's sign-in page.
 // TWITCH_CLIENT_ID in the environment replaces it. Never put a token here.
 const DEFAULT_TWITCH_CLIENT_ID = 'tawqcj6dm4wonweuwfco7fcj7bswqw';
 // Where older versions kept the sign-in; it is moved to the user's settings folder at start-up.
-const OLD_TWITCH_TOKEN_FILE = fileURLToPath(new URL('./.twitch-tokens.json', import.meta.url));
+export const OLD_TWITCH_TOKEN_FILE = fileURLToPath(new URL('.twitch-tokens.json', REPO_ROOT));
 const TWITCH_TOKEN_NAME = 'twitch-tokens.json';
-const SETTINGS_FILE = fileURLToPath(new URL('./.streamdaddy-settings.json', import.meta.url));
+export const SETTINGS_FILE = fileURLToPath(new URL('.streamdaddy-settings.json', REPO_ROOT));
 const TWITCH_NOT_SET_UP = 'Twitch sign-in is not set up. Add TWITCH_CLIENT_ID to the .env file and restart.';
 const NOT_SAVED = 'Changed, but it could not be saved on this computer, so it will be forgotten at the next restart.';
 // A stream longer than this is unusual; warn when YouTube's free quota would run out sooner.
@@ -109,8 +111,8 @@ function youtubeWarning(settings, chats) {
 
 /**
  * Build the whole app: game, chat adapters, HTTP server. Nothing listens until listen().
- * @param {{token?: string, seed?: number, settings?: Partial<import('./src/game.js').Settings>, settingsFile?: string, adapters?: import('./src/adapters/simulator.js').ChatAdapter[],
- *   twitch?: {auth: ReturnType<typeof createTwitchAuth>, adapter?: import('./src/adapters/simulator.js').ChatAdapter}}} [options]
+ * @param {{token?: string, seed?: number, settings?: Partial<import('../games/trapdoors/game.js').Settings>, settingsFile?: string, adapters?: import('./adapters/simulator.js').ChatAdapter[],
+ *   twitch?: {auth: ReturnType<typeof createTwitchAuth>, adapter?: import('./adapters/simulator.js').ChatAdapter}}} [options]
  *   settings are the starting values; settingsFile, when given, is where the dashboard's changes are kept.
  *   twitch.auth is the Connect Twitch sign-in; twitch.adapter is the chat adapter it switches on and off.
  */

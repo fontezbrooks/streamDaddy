@@ -1,0 +1,5 @@
+{
+  "name": "@streamdaddy/shared",
+  "private": true,
+  "type": "module"
+}

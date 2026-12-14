@@ -1,6 +1,15 @@
 # streamDaddy
 
-A chat game a streamer runs on their own stream. The streamer presses **Open round**, viewers type `!join` while a countdown runs, the round starts and plays itself, and one winner is announced. An appDaddyStudios project; "streamDaddy" is a working name.
+Chat games a streamer runs on their own stream. An appDaddyStudios project; "streamDaddy" is a working name.
+
+This repo is a home for several games. Each game has its own folder under `games/`, and what every game needs (the server, the chat connections, the Twitch sign-in, the simulator) is in `shared/`. See [Layout](#layout).
+
+| Game | State |
+|---|---|
+| **Trapdoors** | Built. It is the game that runs today, and everything below describes it. |
+| **Rock paper scissors**, Twitch chat against YouTube chat | Specified, not built. It is the next game. |
+
+In Trapdoors the streamer presses **Open round**, viewers type `!join` while a countdown runs, the round starts and plays itself, and one winner is announced.
 
 This is the first version. It runs on the streamer's own computer only: no accounts, no payments, no database, nothing deployed.
 
@@ -19,6 +28,8 @@ Needs Node.js 22.4 or newer. There is nothing to install.
 ```sh
 npm start
 ```
+
+Run it from the top folder of the repo, as before. The `.env` file and the saved settings are read from there.
 
 It prints three addresses:
 
@@ -63,7 +74,7 @@ Every player stands on a trapdoor. Every few seconds one trapdoor either rattles
 - **Open round** opens joining and starts the join countdown, 1 minute unless changed. Nothing counts down before the streamer presses it. At zero the round starts by itself. **Start now** starts it sooner.
 - The player limit (50 unless changed) is a maximum, not a number to wait for. If it is reached before the countdown ends, the round starts at once. `0` means no limit.
 - A round needs 2 players. If the countdown ends with fewer, joining stays open and the countdown starts again; the views and the dashboard say how many more players are needed. After 5 countdowns in a row with fewer than 2 players, joining closes by itself, exactly as **End round** does: the screen clears, auto is switched off, and the dashboard says why. A round that starts sets the count back to zero. Press **Open round** to start over.
-- The 5 is fixed in the code (`MAX_EMPTY_COUNTDOWNS` in `src/game.js`); it is not a dashboard setting.
+- The 5 is fixed in the code (`MAX_EMPTY_COUNTDOWNS` in `games/trapdoors/game.js`); it is not a dashboard setting.
 - A round lasts 30 seconds plus 3 seconds per player, never less than 1 minute and never more than the longest round set on the dashboard (5 minutes unless changed). With that default: 2 players take 1 minute, 10 take 1 minute, 50 take 3 minutes, 90 or more take 5 minutes. There is always a winner by the end.
 - The overlay and the full view show the join countdown, then the round's time left. They count from the server's time, so a page that loads or reconnects midway, or a computer with a wrong clock, still shows the right time.
 - **End round** stops the countdown or the round and clears the screen, with no winner. It also switches auto off.
@@ -82,13 +93,13 @@ On the dashboard, under **Round settings**:
 
 With **Auto** on, a finished round shows its winner for 10 seconds, then joining reopens with its countdown, and so on until **End round**. Auto never starts anything by itself before the first **Open round**.
 
-The server checks every value and refuses ones outside the table. Saved settings are kept in `.streamdaddy-settings.json` in the game's folder (git-ignored) and used again after a restart. Delete that file to go back to the defaults.
+The server checks every value and refuses ones outside the table. Saved settings are kept in `.streamdaddy-settings.json` in the top folder of the repo (git-ignored) and used again after a restart. Delete that file to go back to the defaults.
 
 Why this design: it needs no steering, so it works for viewers who only watch. Each viewer has one thing to look for, their own name, and the count going down builds to a single moment. It reads at overlay size, where the whole game is a number, one line of text and, near the end, the last few names. And it is not a marble race or anyone else's game.
 
 ## Connect a chat platform
 
-Chat platforms sit behind one small interface (`src/adapters/`): each adapter hands the game `{platform, userId, displayName, text}` and knows nothing about the rules. The dashboard lists each platform and whether it is connected.
+Chat platforms sit behind one small interface (`shared/adapters/`): each adapter hands the game `{platform, userId, displayName, text}` and knows nothing about the rules. The dashboard lists each platform and whether it is connected.
 
 ### Simulator (works now)
 
@@ -100,7 +111,7 @@ Reads chat the way Twitch recommends: EventSub over WebSocket, subscribing to `c
 
 The streamDaddy Twitch application's client ID is built into the game, so a streamer only presses **Connect Twitch**. Nothing goes in `.env`. A client ID is public, not a secret: it only names the app on Twitch's sign-in page.
 
-Fontez connected the real Twitch on his own channel and a `!join` registered. Everything else below has been tested only against a local fake of Twitch (`dev/fake-twitch.js`).
+Fontez connected the real Twitch on his own channel and a `!join` registered. Everything else below has been tested only against a local fake of Twitch (`shared/dev/fake-twitch.js`).
 
 #### Using your own Twitch application (optional)
 
@@ -141,7 +152,7 @@ What runs out, and when:
 | The saved sign-in (refresh token) | 30 days from the last time the game used it | Run the game at least once every 30 days and it never runs out. If it does, the dashboard asks you to press **Connect Twitch** again. |
 | Any of it, if you disconnect the app in your Twitch settings or change your Twitch password | Ends at once | The dashboard says Twitch no longer accepts the sign-in and asks you to connect again. |
 
-Where the sign-in is kept: one file, `twitch-tokens.json`, in your own settings folder, outside the game's folder:
+Where the sign-in is kept: one file, `twitch-tokens.json`, in your own settings folder, outside the repo:
 
 | System | Folder |
 |---|---|
@@ -149,7 +160,7 @@ Where the sign-in is kept: one file, `twitch-tokens.json`, in your own settings 
 | macOS | `~/Library/Application Support/streamDaddy` |
 | Linux | `$XDG_CONFIG_HOME/streamDaddy`, or `~/.config/streamDaddy` |
 
-It is readable only by your user account (folder mode 0700 and file mode 0600 on macOS and Linux; on Windows the folder is inside your own profile, which other ordinary accounts cannot read). It is replaced in one step so a crash cannot leave half a file. Older versions kept it as `.twitch-tokens.json` in the game's folder: the first start of this version moves that file to the new place, keeps you signed in, and removes the old copy. If the new folder cannot be written, the old file stays where it is and keeps working. The tokens never go to any page, log or error message. Treat the file like a password: do not share or upload it.
+It is readable only by your user account (folder mode 0700 and file mode 0600 on macOS and Linux; on Windows the folder is inside your own profile, which other ordinary accounts cannot read). It is replaced in one step so a crash cannot leave half a file. Older versions kept it as `.twitch-tokens.json` in the top folder of the repo: the first start of this version moves that file to the new place, keeps you signed in, and removes the old copy. If the new folder cannot be written, the old file stays where it is and keeps working. The tokens never go to any page, log or error message. Treat the file like a password: do not share or upload it.
 
 #### The manual route: `TWITCH_ACCESS_TOKEN`
 
@@ -231,17 +242,41 @@ Not run live:
 ## Layout
 
 ```
-server.js               HTTP server, live updates, control protection, start-up
-src/game.js             join rules, countdowns, settings and the round engine
-src/rng.js              seedable random source
-src/adapters/           simulator, Twitch, YouTube
-src/twitch-auth.js      Connect Twitch: sign-in, token renewal, the private token file and where it lives
-dev/fake-twitch.js      a local stand-in for Twitch, for tests and for trying the button
-public/                 dashboard, full view, overlay (one script, one stylesheet)
-test/                   node:test suites
+package.json                 start and test commands; the workspaces list
+.env, .streamdaddy-settings.json   yours, git-ignored, read from this top folder
+
+shared/                      what every game uses
+  server.js                  HTTP server, live updates, control protection, saved settings, start-up
+  adapters/                  simulator, Twitch, YouTube
+  twitch-auth.js             Connect Twitch: sign-in, token renewal, the private token file and where it lives
+  rng.js                     seedable random source
+  dev/fake-twitch.js         a local stand-in for Twitch, for tests and for trying the button
+  test/                      node:test suites for the above
+
+games/
+  trapdoors/
+    game.js                  join rules, countdowns, settings and the round engine
+    public/                  dashboard, full view, overlay (one script, one stylesheet)
+    test/                    node:test suite for the game
 ```
 
-No dependencies. The live updates are server-sent events, which browsers reconnect on their own.
+`npm test` in the top folder runs every suite in `shared/` and in every game.
+
+### Where a new game goes
+
+1. Make a folder `games/<name>/` with its own `package.json` (copy `games/trapdoors/package.json` and change the name). The top `package.json` already lists `games/*` as workspaces.
+2. Put the rules and their tests there. Take what you need from `shared/` by relative path, the way `games/trapdoors/game.js` takes `../../shared/rng.js`.
+3. Have `shared/server.js` import the game. There is no plugin system: the server names each game it runs.
+4. New web pages are React, never plain HTML, in a `web/` folder inside the game. The Trapdoors pages are plain HTML and stay that way.
+5. If something is needed by a second game, move it to `shared/` then, not before.
+
+### Node, bun and installing
+
+- Trapdoors and the server run on Node and have no dependencies, so `npm start` and `npm test` need no install step. Folders import each other by relative path, not by package name, to keep it that way.
+- The `workspaces` list in `package.json` is the plain kind that bun and npm both read. No monorepo tool is used.
+- New work that needs packages uses bun: add the dependency to that game's `package.json` and run `bun install` in the top folder. Nothing needs that yet, so there is no lock file.
+
+The live updates are server-sent events, which browsers reconnect on their own.
 
 ## How we work
 

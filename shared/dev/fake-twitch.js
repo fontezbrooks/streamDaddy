@@ -123,11 +123,11 @@ export async function startFakeTwitch({ interval = 5 } = {}) {
 
 if (import.meta.main) {
   const { createApp } = await import('../server.js');
-  const { createTwitchAuth } = await import('../src/twitch-auth.js');
-  const { createTwitchAdapter } = await import('../src/adapters/twitch.js');
+  const { createTwitchAuth } = await import('../twitch-auth.js');
+  const { createTwitchAdapter } = await import('../adapters/twitch.js');
   const fake = await startFakeTwitch();
   const deps = { fetch: fake.fetch, WebSocket: fake.WebSocket };
-  const auth = createTwitchAuth({ clientId: fake.clientId, tokenFile: new URL('../.twitch-tokens.fake.json', import.meta.url) }, deps);
+  const auth = createTwitchAuth({ clientId: fake.clientId, tokenFile: new URL('../../.twitch-tokens.fake.json', import.meta.url) }, deps);
   const app = createApp({ twitch: { auth, adapter: createTwitchAdapter({ tokens: auth.tokens }, deps) } });
   await app.listen(Number(process.env.PORT) || 4748);
   process.stdout.write([
