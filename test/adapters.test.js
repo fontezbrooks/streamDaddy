@@ -303,3 +303,11 @@ test('YouTube adapter reports a video with no live chat, without leaking the key
   assert.equal(statuses.at(-1).status, 'error');
   assert.ok(!JSON.stringify(statuses).includes('SECRETKEY'));
 });
+
+test('YouTube quota: how many hours the free 10,000 units last', async () => {
+  const { quotaHours } = await import('../src/adapters/youtube.js');
+  // 5 units a read, a read every 5 seconds while joining is open.
+  assert.equal(quotaHours(60, 60).toFixed(2), '2.78'); // joining never closes
+  assert.equal(quotaHours(60, 130).toFixed(1), '6.0'); // 1 min joining, 1 min round, 10 s winner
+  assert.equal(quotaHours(60, 370).toFixed(1), '17.1'); // 5 minute rounds
+});

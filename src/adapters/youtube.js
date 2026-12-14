@@ -5,6 +5,21 @@
 const API_URL = 'https://youtube.googleapis.com/youtube/v3';
 const DEFAULT_POLL_MS = 5_000;
 const MIN_POLL_MS = 1_000;
+const DAILY_QUOTA_UNITS = 10_000;
+const UNITS_PER_READ = 5;
+
+/**
+ * How many hours the free daily quota lasts when joining is open for
+ * joinSeconds out of every cycleSeconds. Assumes YouTube asks for the usual
+ * 5 seconds between reads; it can ask for more or less.
+ * @param {number} joinSeconds
+ * @param {number} cycleSeconds
+ * @returns {number}
+ */
+export function quotaHours(joinSeconds, cycleSeconds) {
+  const unitsPerHour = UNITS_PER_READ * (3_600_000 / DEFAULT_POLL_MS) * (joinSeconds / cycleSeconds);
+  return DAILY_QUOTA_UNITS / unitsPerHour;
+}
 
 /**
  * Turn one LiveChatMessage resource into a chat message, or null if it is not a text message.

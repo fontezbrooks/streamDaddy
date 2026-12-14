@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { readFileSync, readdirSync, mkdtempSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../server.js';
@@ -181,4 +181,124 @@ test('with no Twitch set up the connect action explains and the game still works
   const res = await post('/api/twitch-connect');
   assert.equal(res.status, 409);
   assert.match((await res.json()).error, /TWITCH_CLIENT_ID/);
+});
+
+// --- timed rounds and settings ---
+
+const tempFile = (name) => join(mkdtempSync(join(tmpdir(), 'streamdaddy-')), name);
+const appWith = async (t, options) => {
+  const made = createApp({ token: TOKEN, seed: 3, ...options });
+  await made.listen(0);
+  t.after(() => made.close());
+  const send = (path, body = {}) => fetch(`http://127.0.0.1:${made.port}/api/${path}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Control-Token': TOKEN }, body: JSON.stringify(body),
+  });
+  const state = async () => {
+    const reader = (await fetch(`http://127.0.0.1:${made.port}/events`)).body.getReader();
+    const { value } = await reader.read();
+    await reader.cancel();
+    return JSON.parse(new TextDecoder().decode(value).match(/^data: (.*)$/m)[1]);
+  };
+  return { app: made, send, state };
+};
+
+test('the server clock runs the countdown, the round and the auto reopen', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
+  const { app: timed, send, state } = await appWith(t, { settings: { auto: true } });
+  await send('open');
+  await send('sim-join', { count: 2 });
+  const joining = await state();
+  assert.equal(joining.joinEndsAt, 1_060_000);
+  assert.equal(joining.now, 1_000_000, 'pages get the server time, so they need not trust their own clock');
+  t.mock.timers.tick(60_000);
+  assert.equal(timed.game.state.phase, 'running');
+  t.mock.timers.tick(60_000);
+  assert.equal(timed.game.state.phase, 'finished');
+  t.mock.timers.tick(10_000);
+  assert.equal(timed.game.state.phase, 'joining');
+  assert.equal((await send('end')).status, 200);
+  assert.equal(timed.game.state.settings.auto, false);
+  t.mock.timers.tick(600_000);
+  assert.equal(timed.game.state.phase, 'idle');
+});
+
+test('nobody joins: after 5 countdowns the server closes joining, stops chat reading, turns auto off and says why', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
+  const listening = [];
+  const youtube = { platform: 'youtube', start: (_onMessage, report) => report({ status: 'connected' }), stop() {}, setListening: (on) => listening.push(on) };
+  const { app: timed, send, state } = await appWith(t, { adapters: [youtube], settings: { auto: true } });
+  await send('open');
+  await send('sim-join', { count: 1 });
+  // One countdown at a time: inside one long tick() the fake clock already shows the end time.
+  for (let i = 0; i < 4; i++) t.mock.timers.tick(60_000);
+  assert.equal(timed.game.state.phase, 'joining');
+  assert.deepEqual(listening, [true], 'chat is still being read');
+  t.mock.timers.tick(60_000);
+  const closed = await state();
+  assert.equal(closed.phase, 'idle');
+  assert.equal(closed.settings.auto, false);
+  assert.match(closed.notice, /^Joining closed and auto rounds are off, because 5 countdowns in a row ended with fewer than 2 players\.$/);
+  assert.equal(closed.youtubeWarning, null);
+  assert.deepEqual(listening, [true, false], 'chat reading stopped, as End round does');
+  assert.equal((await send('open')).status, 200, 'Open round works straight away');
+  assert.equal((await state()).notice, null);
+  assert.deepEqual(listening, [true, false, true]);
+});
+
+test('settings: bad ones are refused with a reason, good ones are kept across a restart', async (t) => {
+  const settingsFile = tempFile('settings.json');
+  const first = await appWith(t, { settingsFile, settings: { maxPlayers: 20 } });
+  assert.equal(first.app.game.state.settings.maxPlayers, 20, 'MAX_PLAYERS is the starting value');
+
+  for (const body of [{ joinSeconds: 2 }, { roundSeconds: 'long' }, { maxPlayers: 1 }, { auto: 1 }, { colour: 'red' }]) {
+    const res = await first.send('settings', body);
+    assert.equal(res.status, 409, JSON.stringify(body));
+    assert.ok((await res.json()).error.length > 10);
+  }
+  assert.deepEqual(first.app.game.state.settings, { joinSeconds: 60, roundSeconds: 300, maxPlayers: 20, auto: false });
+
+  const wanted = { joinSeconds: 30, roundSeconds: 120, maxPlayers: 0, auto: true };
+  assert.equal((await first.send('settings', wanted)).status, 200);
+  assert.deepEqual((await first.state()).settings, wanted);
+
+  const second = await appWith(t, { settingsFile, settings: { maxPlayers: 20 } });
+  assert.deepEqual(second.app.game.state.settings, wanted, 'saved settings win over the starting value');
+
+  // End round switches auto off, and that is remembered too.
+  await second.send('open');
+  await second.send('end');
+  await until(() => JSON.parse(readFileSync(settingsFile, 'utf8')).auto === false, 'auto off saved');
+  const third = await appWith(t, { settingsFile });
+  assert.equal(third.app.game.state.settings.auto, false);
+});
+
+test('a damaged or tampered settings file falls back to the defaults', async (t) => {
+  for (const content of ['{not json', '{"maxPlayers":1}', '{"evil":true}', '[]']) {
+    const settingsFile = tempFile('settings.json');
+    writeFileSync(settingsFile, content);
+    const { app: made } = await appWith(t, { settingsFile });
+    assert.deepEqual(made.game.state.settings, { joinSeconds: 60, roundSeconds: 300, maxPlayers: 50, auto: false }, content);
+  }
+});
+
+test('settings are a control action and never need a file to work', async (t) => {
+  const { app: made, send } = await appWith(t);
+  const res = await fetch(`http://127.0.0.1:${made.port}/api/settings`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"auto":true}' });
+  assert.equal(res.status, 403);
+  assert.equal((await send('settings', { auto: true })).status, 200);
+});
+
+test('YouTube with auto rounds: the dashboard is warned when the free quota would not last a stream', async (t) => {
+  const youtube = { platform: 'youtube', start: (_onMessage, report) => report({ status: 'connected' }), stop() {}, setListening() {} };
+  const { send, state } = await appWith(t, { adapters: [youtube] });
+  assert.equal((await state()).youtubeWarning, null, 'auto is off');
+  await send('settings', { auto: true });
+  const warning = (await state()).youtubeWarning;
+  assert.match(warning, /about 6 hours/);
+  assert.doesNotMatch(warning, /nobody joins/, 'joining now closes by itself, so that case no longer drains the quota');
+  await send('settings', { roundSeconds: 3600, joinSeconds: 5 });
+  assert.equal((await state()).youtubeWarning, null, 'joining is open so little that the quota lasts');
+
+  const none = await appWith(t, { settings: { auto: true } });
+  assert.equal((await none.state()).youtubeWarning, null, 'YouTube is not set up');
 });
