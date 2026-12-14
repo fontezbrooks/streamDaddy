@@ -2,12 +2,18 @@ import { randomInt } from 'node:crypto';
 import { createRng, shuffle } from './rng.js';
 
 export const MIN_ROUND_MS = 60_000;
-export const MAX_ROUND_MS = 180_000;
+/** The default longest round. The dashboard's round length setting replaces it. */
+export const MAX_ROUND_MS = 300_000;
+/** With auto on, how long a winner stays up before joining reopens. */
+export const WINNER_PAUSE_MS = 10_000;
+/** @typedef {{joinSeconds: number, roundSeconds: number, maxPlayers: number, auto: boolean}} Settings maxPlayers 0 means no limit */
+export const DEFAULT_SETTINGS = Object.freeze({ joinSeconds: 60, roundSeconds: MAX_ROUND_MS / 1000, maxPlayers: 50, auto: false });
+/** Join countdowns in a row that may end with too few players before joining closes by itself. */
+export const MAX_EMPTY_COUNTDOWNS = 5;
 const BASE_ROUND_MS = 30_000;
 const PER_PLAYER_MS = 3_000;
 const BEAT_MS = 3_500;
 const MIN_PLAYERS = 2;
-const DEFAULT_MAX_PLAYERS = 50;
 const MAX_NAME_LENGTH = 24;
 const MAX_TEXT_LENGTH = 200;
 const MAX_ID_LENGTH = 80;
@@ -35,11 +41,12 @@ export function sanitizeName(raw) {
  * The last beat is always the drop that leaves one winner.
  * @param {readonly string[]} playerIds
  * @param {() => number} rng
+ * @param {number} [maxMs] the longest the round may last; the winner is decided by then
  * @returns {{durationMs: number, winnerId: string, events: RoundEvent[]}}
  */
-export function planRound(playerIds, rng) {
+export function planRound(playerIds, rng, maxMs = MAX_ROUND_MS) {
   const count = playerIds.length;
-  const durationMs = Math.min(MAX_ROUND_MS, Math.max(MIN_ROUND_MS, BASE_ROUND_MS + PER_PLAYER_MS * count));
+  const durationMs = Math.min(maxMs, Math.max(MIN_ROUND_MS, BASE_ROUND_MS + PER_PLAYER_MS * count));
   const beatCount = Math.max(count + 1, Math.floor(durationMs / BEAT_MS));
   const order = shuffle(playerIds, rng);
   const winnerId = order.at(-1);
@@ -77,20 +84,77 @@ function isChatMessage(message) {
 const refuse = (error) => ({ ok: false, error });
 const OK = Object.freeze({ ok: true });
 
+const whole = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
+const SETTING_ERRORS = {
+  joinSeconds: (value) => (whole(value, 5, 600) ? null : 'The join countdown must be a whole number of seconds from 5 to 600.'),
+  roundSeconds: (value) => (whole(value, 10, 3600) ? null : 'The round length must be a whole number of seconds from 10 to 3600.'),
+  maxPlayers: (value) => (value === 0 || whole(value, MIN_PLAYERS, 1000) ? null : `The player limit must be 0 (no limit) or a whole number from ${MIN_PLAYERS} to 1000.`),
+  auto: (value) => (typeof value === 'boolean' ? null : 'Auto rounds must be on or off.'),
+};
+
 /**
- * The game: join window, one self-playing round, one winner. Holds no timers;
- * the caller passes the time to startRound() and tick().
- * @param {{maxPlayers?: number, seed?: number}} [options] A fixed seed makes every round repeatable (tests).
+ * Settings come from the dashboard, a file and the environment: all untrusted.
+ * @param {unknown} input some or all of the settings
+ * @returns {{ok: true, settings: Partial<Settings>} | {ok: false, error: string}}
  */
-export function createGame({ maxPlayers = DEFAULT_MAX_PLAYERS, seed } = {}) {
-  let state = Object.freeze({ phase: 'idle', players: [], maxPlayers, round: null, winner: null, lastWinner: null });
+export function checkSettings(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return refuse('Settings must be given as named values.');
+  for (const [name, value] of Object.entries(input)) {
+    if (!Object.hasOwn(SETTING_ERRORS, name)) return refuse(`There is no setting called "${name.slice(0, 40)}".`);
+    const error = SETTING_ERRORS[name](value);
+    if (error) return refuse(error);
+  }
+  return { ok: true, settings: { ...input } };
+}
+
+/**
+ * The game: a join countdown, one self-playing round, one winner. Holds no
+ * timers; the caller passes the time in.
+ * @param {Partial<Settings> & {seed?: number}} [options] A fixed seed makes every round repeatable (tests).
+ */
+export function createGame({ seed, ...overrides } = {}) {
+  const given = Object.fromEntries(Object.entries(overrides).filter(([, value]) => value !== undefined));
+  const checked = checkSettings(given);
+  if (!checked.ok) throw new Error(checked.error);
+  let state = Object.freeze({
+    phase: 'idle', players: [], settings: Object.freeze({ ...DEFAULT_SETTINGS, ...checked.settings }),
+    joinEndsAt: null, reopenAt: null, round: null, winner: null, lastWinner: null, notice: null,
+  });
   /** @type {{events: RoundEvent[], cursor: number} | null} */
   let plan = null;
+  /** Countdowns that ended with too few players since the streamer opened the round or a round started. */
+  let emptyCountdowns = 0;
   const listeners = new Set();
 
   const update = (patch) => {
     state = Object.freeze({ ...state, ...patch });
     for (const listener of listeners) listener(state);
+  };
+  const isFull = () => state.settings.maxPlayers > 0 && state.players.length >= state.settings.maxPlayers;
+  const joinDeadline = (now) => now + state.settings.joinSeconds * 1000;
+
+  const open = (now) => {
+    plan = null;
+    emptyCountdowns = 0;
+    update({ phase: 'joining', players: [], round: null, winner: null, reopenAt: null, notice: null, joinEndsAt: joinDeadline(now) });
+    return OK;
+  };
+
+  const start = (now) => {
+    const roundSeed = seed ?? randomInt(2 ** 32);
+    const { durationMs, events } = planRound(state.players.map((player) => player.id), createRng(roundSeed), state.settings.roundSeconds * 1000);
+    plan = { events, cursor: 0 };
+    emptyCountdowns = 0;
+    update({ phase: 'running', joinEndsAt: null, round: { seed: roundSeed, startedAt: now, durationMs, feed: [] } });
+    return OK;
+  };
+
+  // The one way a round or countdown is stopped: End round, and joining closing by itself.
+  const close = (notice = null) => {
+    plan = null;
+    const settings = state.settings.auto ? Object.freeze({ ...state.settings, auto: false }) : state.settings;
+    update({ phase: 'idle', players: [], round: null, winner: null, joinEndsAt: null, reopenAt: null, settings, notice });
+    return OK;
   };
 
   return {
@@ -99,52 +163,78 @@ export function createGame({ maxPlayers = DEFAULT_MAX_PLAYERS, seed } = {}) {
     /** @param {(state: object) => void} listener */
     onChange(listener) { listeners.add(listener); },
 
-    openJoining() {
+    /**
+     * Open joining and start the join countdown.
+     * @param {number} [now] epoch milliseconds
+     */
+    openJoining(now = Date.now()) {
       if (state.phase === 'running') return refuse('A round is running. End it first.');
       if (state.phase === 'joining') return OK;
-      plan = null;
-      update({ phase: 'joining', players: [], round: null, winner: null });
-      return OK;
+      return open(now);
     },
 
     /**
      * @param {unknown} message
+     * @param {number} [now] epoch milliseconds
      * @returns {boolean} true when the message added a player
      */
-    handleChat(message) {
+    handleChat(message, now = Date.now()) {
       if (state.phase !== 'joining' || !isChatMessage(message)) return false;
       if (!JOIN_COMMAND.test(message.text.slice(0, MAX_TEXT_LENGTH).trim())) return false;
-      if (state.players.length >= state.maxPlayers) return false;
+      if (isFull()) return false;
       const id = `${message.platform}:${message.userId}`.slice(0, MAX_ID_LENGTH);
       if (state.players.some((player) => player.id === id)) return false;
       const player = { id, platform: message.platform, name: sanitizeName(message.displayName), out: false };
       update({ players: [...state.players, player] });
+      if (isFull()) start(now); // the limit is a maximum: a full round does not wait for the countdown
       return true;
     },
 
-    /** @param {number} now epoch milliseconds */
+    /**
+     * Start before the countdown ends.
+     * @param {number} now epoch milliseconds
+     */
     startRound(now) {
-      if (state.phase !== 'joining') return refuse('Open joining first.');
+      if (state.phase !== 'joining') return refuse('Open the round first.');
       if (state.players.length < MIN_PLAYERS) return refuse(`Need at least ${MIN_PLAYERS} players.`);
-      const roundSeed = seed ?? randomInt(2 ** 32);
-      const { durationMs, events } = planRound(state.players.map((player) => player.id), createRng(roundSeed));
-      plan = { events, cursor: 0 };
-      update({ phase: 'running', round: { seed: roundSeed, startedAt: now, durationMs, feed: [] } });
-      return OK;
+      return start(now);
     },
 
-    /** Stops whatever is happening and clears the board. A stopped round has no winner. */
-    endRound() {
-      plan = null;
-      update({ phase: 'idle', players: [], round: null, winner: null });
+    /** Stops the countdown or the round and clears the board, with no winner. Also switches auto off: the streamer said stop. */
+    endRound() { return close(); },
+
+    /**
+     * Auto and the player limit apply at once; the countdown and round length from the next one.
+     * @param {unknown} patch some or all of the settings
+     * @param {number} [now] epoch milliseconds
+     */
+    setSettings(patch, now = Date.now()) {
+      const result = checkSettings(patch);
+      if (!result.ok) return result;
+      const settings = Object.freeze({ ...state.settings, ...result.settings });
+      const waiting = state.phase === 'finished' && settings.auto;
+      update({ settings, reopenAt: waiting ? state.reopenAt ?? now + WINNER_PAUSE_MS : null });
+      if (state.phase === 'joining' && isFull() && state.players.length >= MIN_PLAYERS) start(now);
       return OK;
     },
 
     /**
-     * Apply every planned event that is due.
+     * Move the game on: end the join countdown, apply every planned event that is due, reopen after a winner.
      * @param {number} now epoch milliseconds
      */
     tick(now) {
+      if (state.phase === 'joining') {
+        if (now < state.joinEndsAt) return;
+        if (state.players.length >= MIN_PLAYERS) return void start(now);
+        // Too few players: count down again, but not for ever. Open joining keeps costing YouTube quota.
+        emptyCountdowns += 1;
+        if (emptyCountdowns < MAX_EMPTY_COUNTDOWNS) return update({ joinEndsAt: joinDeadline(now) });
+        return void close(`Joining closed and auto rounds are off, because ${MAX_EMPTY_COUNTDOWNS} countdowns in a row ended with fewer than ${MIN_PLAYERS} players.`);
+      }
+      if (state.phase === 'finished') {
+        if (state.reopenAt !== null && now >= state.reopenAt) open(now);
+        return;
+      }
       if (state.phase !== 'running' || !plan) return;
       const elapsed = now - state.round.startedAt;
       const end = plan.events.findIndex((event, index) => index >= plan.cursor && event.at > elapsed);
@@ -162,7 +252,7 @@ export function createGame({ maxPlayers = DEFAULT_MAX_PLAYERS, seed } = {}) {
       const { id, name, platform } = players.find((player) => !player.out);
       const winner = { id, name, platform };
       plan = null;
-      update({ phase: 'finished', players, round, winner, lastWinner: winner });
+      update({ phase: 'finished', players, round, winner, lastWinner: winner, reopenAt: state.settings.auto ? now + WINNER_PAUSE_MS : null });
     },
   };
 }

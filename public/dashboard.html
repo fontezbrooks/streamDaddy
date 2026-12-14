@@ -18,13 +18,34 @@
     <section aria-labelledby="round-title">
       <h2 id="round-title">Round</h2>
       <p id="phase" class="phase" role="status"></p>
+      <p id="timer" class="timer" aria-live="off"></p>
       <div class="row">
-        <button id="open" type="button">Open joining</button>
-        <button id="start" type="button" class="primary">Start round</button>
+        <button id="open" type="button" class="primary">Open round</button>
+        <button id="start" type="button">Start now</button>
         <button id="end" type="button" class="danger">End round</button>
       </div>
       <p id="error" class="error" role="alert"></p>
       <p>Last winner: <strong id="last-winner">none yet</strong></p>
+      <p class="hint">Open round opens joining and starts the countdown. The round starts when the countdown ends or the player limit is reached, whichever is first. End round stops the countdown or the round and switches auto off.</p>
+    </section>
+
+    <section aria-labelledby="settings-title">
+      <h2 id="settings-title">Round settings</h2>
+      <form id="settings">
+        <div class="row">
+          <label>Join countdown (seconds) <input id="set-join" type="number" min="5" max="600" step="1" required></label>
+          <label>Longest round (seconds) <input id="set-round" type="number" min="10" max="3600" step="1" required></label>
+          <label>Player limit (0 = no limit) <input id="set-limit" type="number" min="0" max="1000" step="1" required></label>
+        </div>
+        <div class="row">
+          <label class="check"><input id="set-auto" type="checkbox"> Auto: after a winner, open the next round by itself</label>
+          <button type="submit">Save settings</button>
+          <span id="settings-saved" class="hint" role="status"></span>
+        </div>
+      </form>
+      <p id="settings-error" class="error" role="alert"></p>
+      <p id="youtube-warning" class="warning" role="status" hidden></p>
+      <p class="hint">Auto and the player limit apply at once. The countdown and the round length apply from the next countdown and the next round. Small rounds finish sooner than the longest round: 30 seconds plus 3 seconds a player, at least a minute. Settings are kept when the game restarts.</p>
     </section>
 
     <section aria-labelledby="chats-title">
