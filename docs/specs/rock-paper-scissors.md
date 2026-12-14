@@ -2,6 +2,8 @@
 
 A spec, written 14 December 2026. Nothing here is built. Platform facts were checked that day against the numbered [sources](#sources). What I could not confirm is marked **not confirmed**.
 
+Fontez answered the four open questions the same day. His answers are in [Decisions](#decisions-14-december-2026) and the rest of the spec follows them.
+
 ## Summary
 
 **Is it possible?** Yes, as a game. Not in the exact form asked for.
@@ -13,7 +15,9 @@ A spec, written 14 December 2026. Nothing here is built. Platform facts were che
 3. **The app can start, close and count a YouTube poll, but cannot hide the results.** Anyone who has voted sees the running count. It also needs a Google sign-in with channel management permission. Today the app only has an API key.
 4. **Clicks and polls are anonymous.** The app gets counts, not names, so neither can be limited to people who typed `!join`.
 
-**Build first:** both chats vote by typing `!rock`, `!paper` or `!scissors`. This works with the sign-ins the app already has, on desktop, phone and TV, with no server, no review and no new permission. The overlay is what you described: a purple hand, a red hand, a countdown and a reveal. Twitch clicks and the YouTube poll can be added later as other ways to vote in the same game (questions 2 and 3).
+**What gets built:** both chats vote by typing `!rock`, `!paper` or `!scissors`. This works with the sign-ins the app already has, on desktop, phone and TV, with no server, no review and no new permission. The overlay is what you described: a purple hand, a red hand, a countdown and a reveal. Twitch clicks and the YouTube poll are not planned (decisions 1 and 3).
+
+**The condition on that:** votes stay private until the results are announced. Nothing streamDaddy puts on stream shows or hints at the split before the reveal. See [the rule](#votes-are-private-until-the-reveal).
 
 ![The vote and the reveal](rock-paper-scissors-mockup.png)
 
@@ -38,16 +42,35 @@ A spec, written 14 December 2026. Nothing here is built. Platform facts were che
 | Google sign-in limits | A "Testing" app signs you out every 7 days. An unverified published app can be approved by 100 accounts ever. Fine for you alone; other streamers would need Google's verification or their own Google project. | 15 |
 | Delay in seconds | YouTube: most viewers under 5 seconds on ultra-low latency, under 10 on low, more on normal. Twitch publishes no number; commonly reported are 2 to 5 seconds on low latency and 10 to 15 on normal (**not official**). | 16 |
 
-## Typed votes are visible. Does it matter?
+## Votes are private until the reveal
 
-Each chat sees only its own votes. A spy has to open the other platform's chat, and a few will.
+Fontez's condition for typed votes: "as long as the votes are private until the results are announced. Otherwise users from other platforms can just watch stream and see which option will win".
 
-A secret code does not help. If each round shuffled which number means rock, the overlay would have to show the key, and both crowds watch the same overlay. Clicks and polls leak too: the Heat feed is open to anyone, and a YouTube spy only has to vote to see the count.
+This is a hard rule, not a default. **The split** means anything that says or hints which hand a side is choosing: per-hand counts or percentages, any one person's vote, which hand leads, how close it is, and the hand each side ends up throwing.
 
-So the leak becomes part of the game:
+**Nothing that can appear on stream shows or hints at the split before the reveal.**
 
-- **Votes can change and the last one counts.** A chat can flood `!rock` and switch at the end, so what a spy sees early proves nothing.
-- **The overlay shows how many voted, never the split,** until the reveal.
+| Where | Before the reveal |
+|---|---|
+| Overlay and full view | Both hands are the same fist. They show the clock and how many people have voted on each side, nothing else about the votes. |
+| Animation | The same for every round. Nothing moves, grows, shakes or changes colour because of what was voted. |
+| Sounds | None that depend on the votes. |
+| Clutch pick, split bars, "the side was split" | Reveal only. |
+| Streamer's own pick (chat against the streamer) | Not shown back on the dashboard. It says "picked", not which hand. |
+| Dashboard | Hides the split by default, because a streamer may have it on screen. **Show the split** is a deliberate click. It is not a saved setting: every load of the dashboard starts hidden. |
+
+**The server does not send the split to the stream pages at all before the reveal.** Hiding it in the page is not enough: a page that holds the numbers can leak them through a bug, a browser's developer tools or a second OBS source.
+
+- The public event stream, the one the overlay and full view read and that needs no token, carries during the vote and the lock only the stage, the clock and the number of voters per side. The split is absent from the message, not blanked.
+- Each side's hand is decided when the lock ends and first sent with the reveal.
+- The dashboard gets the split from a separate request that needs the control token, and only asks for it after **Show the split** is clicked.
+- **A test proves it.** It plays the same round twice through the real server, with the same voters at the same times but different votes, and records the public event stream. Every message before the reveal must be identical in both runs, the server's time stamp aside. It also checks that no such message names a hand. This test is part of build step 2 and must never be skipped.
+
+**What the rule does not cover: the chats themselves.** Typed votes are ordinary chat messages. Each chat sees only its own, but anyone who opens the other platform's chat can read them. streamDaddy cannot hide another site's chat. Two things blunt it and neither removes it: votes can change and the last one counts, so a chat can flood `!rock` and switch at the end; and the spy still has to count messages by hand. Whether this is acceptable is open with Fontez and is not settled here.
+
+One practical point: **a chat box shown on stream gives the votes away** to everyone watching. Hide it while a vote is open.
+
+A secret code would not help. If each round shuffled which number means rock, the overlay would have to show the key, and both crowds watch the same overlay.
 
 ## Stream delay and the clock
 
@@ -64,7 +87,7 @@ Default times. One round takes about 40 seconds.
 | Step | Viewer, Twitch or YouTube | Streamer |
 |---|---|---|
 | Open (30 s) | Sees "type `!join`" and a countdown. Their name lands on the purple side (Twitch) or the red side (YouTube). | Presses **Open match** |
-| Vote (20 s) | Two fists and a clock. Types `!rock`, `!paper` or `!scissors`, as often as they like. | The dashboard shows both splits live, so it stays off stream |
+| Vote (20 s) | Two fists, a clock and how many have voted on each side. Types `!rock`, `!paper` or `!scissors`, as often as they like. | The dashboard shows the same as the overlay, unless **Show the split** is clicked |
 | Lock (8 s) | The fists pump. Late votes still count. | |
 | Reveal (8 s) | Both hands open: "Scissors cut paper". Then each side's split and one named voter. | Reacts |
 | After | The winning side is named. A draw replays the round. | **Rematch**, or auto does it |
@@ -99,24 +122,23 @@ Optional additions, none needed for the first build:
 | Who may vote | Anyone in that chat. A first vote from someone who has not joined adds them to the side. |
 | Vote | `!rock`, `!paper`, `!scissors`, or `!r`, `!p`, `!s`. Not bare 1, 2, 3: chats type numbers for other reasons. |
 | One vote each | One per person per round. A later vote replaces the earlier one. |
-| Tie inside a platform | A random pick among the tied hands. The overlay says the side was split. |
+| Tie inside a platform | A random pick among the tied hands. At the reveal the overlay says the side was split. |
 | Same hand on both sides | Draw. Replay with a 10-second clock, up to 2 times. A third draw ends the round with no point. |
 | Nobody votes on one side | The other side takes the point. If nobody votes at all the round is void; two void rounds in a row end the match and switch auto off. |
 | Very different crowd sizes | No correction. Each side throws one hand, so 5 people against 5,000 is an even match. |
-| Only one platform connected | Chat against the streamer. You pick on the dashboard. If you do not pick in time, the house picks at random. |
+| Only one platform connected | Chat against the streamer. You pick on the dashboard, which does not show the pick back. If you do not pick in time, the house picks at random. |
 | A chat disconnects mid-vote | Votes already in stand. If that side has none, the round is replayed once. If its chat is still down, the match ends with a notice and no winner. |
 
 ## Settings
 
 | Setting | Default | Allowed |
 |---|---|---|
-| Game | Rock paper scissors | or Trapdoors, while it stays |
+| Game | Rock paper scissors | or Trapdoors |
 | Join countdown | 30 seconds | 5 to 600 (existing setting) |
 | Vote time | 20 seconds | 10 to 60 |
 | Grace for stream delay | 8 seconds | 0 to 30 |
 | Points to win | 1 | 1 to 3 (2 is best of three) |
 | Side names | "Twitch chat", "YouTube chat" | text, up to 24 characters |
-| Vote method, per platform | chat | later: clicks (Twitch), poll (YouTube) |
 | Auto rematch | off | existing auto setting |
 
 Reveal time, the number of draw replays and the replay clock are fixed in code until someone needs to change them.
@@ -130,7 +152,7 @@ Reveal time, the number of draw replays and the replay clock are fixed in code u
 - **No logos.** Twitch does not generally approve its logos in third-party products (17). YouTube's logos may not be recoloured or altered and must link to YouTube (18). A logo on a hand breaks both.
 - **Plain colour and the platform's name in plain text are fine** on our own overlay: they say where each team is and claim no endorsement. The names are a setting, so "Purple" and "Red" also work.
 - **"YouTube" or "YT" may never be part of the app's name** (18). "streamDaddy" is fine.
-- **Inside a Twitch Extension:** no Twitch name, branding or logo at all (19). There the purple side becomes "this chat". Whether plain purple counts as branding is **not confirmed**.
+- **Inside a Twitch Extension:** no Twitch name, branding or logo at all (19). No Extension is planned, so this does not apply.
 
 **Hands.** Our own drawn shapes, one set of three, filled with the side's colour and mirrored for the right side. The mockup tints system emoji only to show the idea. Emoji art belongs to Apple, Google or Microsoft and differs per computer, so the real pages must not use it.
 
@@ -139,85 +161,85 @@ Reveal time, the number of draw replays and the replay clock are fixed in code u
 | Idle | Nothing | Nothing |
 | Joining | Title, countdown, both side names with joined counts and newest names | Title, countdown, two counts |
 | Vote | Two fists facing each other, clock, votes in per side, score, how to vote | Fists, clock, how to vote |
-| Lock | The fists pump three times, no clock | The same |
+| Lock | The fists pump three times, no clock. The same pump every round | The same |
 | Reveal | The hands open, the verdict, then each side's split and the clutch pick | Hands and verdict |
 | Match over | The winner's name and colour fill the frame, with score and streak | Winner and score |
 
 ## What stays, what changes
 
+Paths are the ones in [Repo layout](#repo-layout-several-games).
+
 **Stays:** the server (live updates, control token, saved settings), the chat adapter interface, the Twitch adapter and sign-in, the simulator, the random source, name cleaning, `!join`, the join countdown with its 5-empty-countdowns rule, auto, and the server clock the pages count from.
 
 **Changes:**
 
-- `src/game.js` is Trapdoors from `planRound` down. The new rules go in a new `src/rps.js` of the same shape (`state`, `onChange`, `handleChat`, `tick`, `setSettings`). The server picks one by the Game setting.
+- `games/trapdoors/game.js` is Trapdoors from `planRound` down. The new rules go in `games/rock-paper-scissors/rps.js` of the same shape (`state`, `onChange`, `handleChat`, `tick`, `setSettings`). The server picks one by the Game setting.
+- The server gets a public form of the state without the split, and a token-protected request for the split ([the rule](#votes-are-private-until-the-reveal)).
 - Chat is listened to only while joining. It must also be listened to during a vote. For YouTube quota that is about 30 units for the join and 35 per vote, so about 65 for a one-round match and about 150 matches a day. Arithmetic, not measured.
 - The YouTube adapter passes on each message's send time and reads once more after the lock.
 - The simulator gets a side and fake votes.
 
-**Trapdoors:** keep it, untouched and selectable, until rock paper scissors has run on one real stream. Then decide (question 4).
+**Trapdoors** stays, as one of the two games in the repo (decision 4).
+
+## Repo layout: several games
+
+The repo becomes a home for several games, starting with Trapdoors and rock paper scissors. The move is its own pull request, changes no behaviour and comes before any rock paper scissors code.
+
+```
+package.json                  start and test commands; the workspaces list
+shared/                       what both games use
+  server.js                   HTTP server, live updates, control token, saved settings, start-up
+  adapters/                   simulator, Twitch, YouTube
+  twitch-auth.js, rng.js
+  dev/fake-twitch.js
+games/trapdoors/              game.js, its plain pages, its tests
+games/rock-paper-scissors/    rps.js, its tests, and web/ for its React pages
+```
+
+- **One folder per game, one shared folder.** A new game is a new folder under `games/`. There is no plugin system: the server imports each game by name.
+- **Plain workspaces**, the `workspaces` list in `package.json`, which bun and npm both read. No monorepo tool.
+- **Folders import each other by relative path.** So Trapdoors and the server still run on Node with nothing to install. Only a game with real dependencies needs `bun install`, and rock paper scissors' React pages are the first.
+- **Nothing a streamer set up moves:** `npm start` from the repo root, the three addresses in OBS, `.env` and the saved settings file in the repo root, and the saved Twitch sign-in in the user's settings folder.
 
 ## React or plain HTML, bun or npm
 
-- **New pages in React:** a new `web/` folder with Vite and TypeScript, installed and built with bun, served as built files by the existing server. The match dashboard, full view and overlay are all new pages, so they follow your rule.
-- **Not Next.js.** OBS and one browser tab load these pages from 127.0.0.1. There is no routing, no server rendering and nothing to deploy, so Next.js would add a second server for no gain. A Twitch Extension must also be a zip of static files with no inline scripts (4), which a Vite build already is.
-- **The old plain pages are left alone** while Trapdoors stays, and deleted with it. Porting them changes nothing a player sees.
-- **The server stays Node with no dependencies.** It is not a new project. An Extension backend would be one, and would use bun.
-- **The cost:** "nothing to install" stops being true. Starting the game needs one build step.
+- **New pages in React:** `games/rock-paper-scissors/web/` with Vite and TypeScript, installed and built with bun, served as built files by the existing server. The match dashboard, full view and overlay are all new pages, so they follow your rule.
+- **Not Next.js.** OBS and one browser tab load these pages from 127.0.0.1. There is no routing, no server rendering and nothing to deploy, so Next.js would add a second server for no gain.
+- **The Trapdoors pages stay plain HTML.** Porting them changes nothing a player sees.
+- **The server stays Node with no dependencies.** It is not a new project.
+- **The cost:** "nothing to install" stops being true for rock paper scissors. Starting that game needs one install and one build step. Trapdoors alone still needs neither.
 
 ## Build steps
 
-One pull request each. Steps 6 to 9 wait for your answers.
+One pull request each.
 
-1. **The rules, playable with fake chatters.** `src/rps.js` with tests, the Game setting, simulator sides and fake votes, and a bare React dashboard page that runs a whole match and shows the result as text.
-2. **The overlay and full view:** drawn hands, clock, lock, reveal, match over.
-3. **Chat against the streamer.** After this you can play on Twitch alone.
-4. **Real YouTube chat:** listening during votes, the read after the lock, the disconnect rule, the quota warning.
-5. **Best of three, clutch pick, streak.** Comeback rule and taunt can follow.
-6. **YouTube poll** with a Connect YouTube sign-in (question 3).
-7. **Twitch clicks through Heat,** as an experiment (question 2).
-8. **Our own Twitch Extension and backend,** only if step 7 shows clicking is worth it.
-9. **Remove Trapdoors** and the plain pages (question 4).
+1. **The repo layout** above. No behaviour change, no rock paper scissors code.
+2. **The rules, playable with fake chatters.** `rps.js` with tests, the Game setting, simulator sides and fake votes, the public state without the split and the test that proves it, and a bare React dashboard page that runs a whole match and shows the result as text.
+3. **The overlay and full view:** drawn hands, clock, lock, reveal, match over.
+4. **Chat against the streamer.** After this you can play with one chat.
+5. **Real YouTube chat,** straight after, because you stream to both at once (decision 2): listening during votes, the read after the lock, the disconnect rule, the quota warning. After this the first live test is the real game, Twitch against YouTube.
+6. **Best of three, clutch pick, streak.** Comeback rule and taunt can follow.
+
+Dropped by the decisions: the YouTube poll, Twitch clicks through Heat, our own Twitch Extension, and removing Trapdoors.
 
 ## Choices I settled
 
-Typed votes first, with clicks and polls as extra vote methods. Votes can change. Anyone in the chat may vote; joining fills the sides and starts the match. One grace time, not a delay setting per platform. Random tie-break. No crowd-size correction. Chat against the streamer when one platform is connected. No logos. React with Vite, not Next.js. A YouTube poll, if built, uses your own Google Cloud project, the one that holds today's API key. No Twitch Polls: they need affiliate or partner status and add nothing over typed votes.
+Votes can change. Anyone in the chat may vote; joining fills the sides and starts the match. One grace time, not a delay setting per platform. Random tie-break. No crowd-size correction. Chat against the streamer when one platform is connected. No logos. React with Vite, not Next.js. No Twitch Polls: they need affiliate or partner status and add nothing over typed votes. The dashboard's **Show the split** is not saved. The public event stream carries voter counts per side during a vote, because a count says nothing about which hand.
 
-## Open questions
+## Decisions, 14 December 2026
 
-**1. Do you stream to Twitch and YouTube at the same time today?**
+Fontez's answers, in his words.
 
-- (a) Yes, one OBS output to both.
-- (b) Twitch only for now.
-- (c) Both, but not at the same time.
+| # | Question | Answer | What follows |
+|---|---|---|---|
+| 1 | Typed votes or clicks on Twitch? | "A, as long as the votes are private until the results are announced. Otherwise users from other platforms can just watch stream and see which option will win" (A: typed votes only) | No Heat experiment and no Twitch Extension. streamDaddy stays local-only. The condition is [a hard rule](#votes-are-private-until-the-reveal). |
+| 2 | Do you stream to Twitch and YouTube at the same time today? | "A" (yes, one OBS output to both) | Real YouTube chat is built straight after the one-chat version. |
+| 3 | Build the YouTube poll? | "A" (no: YouTube votes by typing, like Twitch) | No poll, no Google sign-in. A poll would also have broken decision 1: voters see the running count. |
+| 4 | What happens to Trapdoors? | "A, we will pivot this repo to a multi game monorepo starting with these 2 games" | Both games stay. The repo gets [one folder per game](#repo-layout-several-games). |
 
-Recommendation: in every case keep step 3 early, so the first live test needs only Twitch. With (b) or (c), steps 4 and 6 can wait.
-Depends on it: the order of steps 3, 4 and 6, and what the first live test looks like.
+## Still open
 
-**2. Clicking on Twitch: how far do you want to go?**
-
-- (a) Typed votes only.
-- (b) Try Heat on your channel for one stream. No server, but a hobby service with no terms, and desktop viewers only.
-- (c) Build our own Extension. A public server to run and pay for, an 8 to 14 day review for every version, and the app is no longer local-only.
-
-Recommendation: (a) now, (b) once the game has been played live, (c) only if (b) shows clicking adds something typing does not.
-Depends on it: whether steps 7 and 8 exist, and whether streamDaddy ever needs hosting.
-
-**3. Build the YouTube poll?**
-
-- (a) No. YouTube votes by typing, like Twitch.
-- (b) Yes, as an option. You sign in with Google and grant permission to manage your YouTube account, far broader than reading chat, and you create a sign-in client in your Google Cloud project. Voters still see the running count, cannot change their vote, and are anonymous.
-
-Recommendation: (a) for the first live test. Pick (b) later only if a one-tap vote for YouTube viewers on phones and TVs is worth the broad permission.
-Depends on it: whether step 6 exists and whether the app ever holds a Google sign-in.
-
-**4. What happens to Trapdoors?**
-
-- (a) Keep both behind a Game setting until rock paper scissors has run on one real stream, then decide.
-- (b) Remove it now. Git keeps the code.
-- (c) Keep both for good.
-
-Recommendation: (a). It costs one setting, and Trapdoors is the only game that works today.
-Depends on it: when step 9 happens, and whether the plain pages are ever ported or just deleted.
+**Anyone who opens the other platform's chat can read the typed votes.** The rule above covers everything streamDaddy shows; it cannot cover the chats. Fontez is being asked about this separately. Until he answers, the spec does not treat it as accepted.
 
 ## Sources
 
