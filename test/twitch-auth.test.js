@@ -277,3 +277,55 @@ test('when the file cannot be written the sign-in still works and the streamer i
   assert.match(auth.state.message, /could not be saved/i);
   assert.ok(auth.tokens.get());
 });
+
+// --- the saved sign-in lives in the user's own settings folder ---
+
+test('the settings folder is the right one for each operating system', async () => {
+  const { userSettingsDir } = await import('../src/twitch-auth.js');
+  assert.equal(userSettingsDir({ platform: 'darwin', env: {}, home: '/Users/sam' }), '/Users/sam/Library/Application Support/streamDaddy');
+  assert.equal(userSettingsDir({ platform: 'win32', env: { APPDATA: 'C:\\Users\\sam\\AppData\\Roaming' }, home: 'C:\\Users\\sam' }), join('C:\\Users\\sam\\AppData\\Roaming', 'streamDaddy'));
+  assert.equal(userSettingsDir({ platform: 'win32', env: {}, home: '/home/sam' }), join('/home/sam', 'AppData', 'Roaming', 'streamDaddy'));
+  assert.equal(userSettingsDir({ platform: 'linux', env: { XDG_CONFIG_HOME: '/cfg' }, home: '/home/sam' }), '/cfg/streamDaddy');
+  assert.equal(userSettingsDir({ platform: 'linux', env: {}, home: '/home/sam' }), '/home/sam/.config/streamDaddy');
+});
+
+test('an existing sign-in is carried over to the new place, private, and still signs in', async () => {
+  const { moveSavedSignIn } = await import('../src/twitch-auth.js');
+  const auth = make();
+  await connectAndApprove(auth);
+  const before = readFileSync(tokenFile, 'utf8');
+  const newFile = join(dir, 'user settings', 'streamDaddy', 'twitch-tokens.json');
+
+  assert.equal(await moveSavedSignIn(tokenFile, newFile), newFile);
+  assert.equal(readFileSync(newFile, 'utf8'), before);
+  assert.equal(existsSync(tokenFile), false, 'no copy is left in the game folder');
+  if (process.platform !== 'win32') {
+    assert.equal(statSync(newFile).mode & 0o777, 0o600);
+    assert.equal(statSync(join(dir, 'user settings', 'streamDaddy')).mode & 0o777, 0o700);
+  }
+  assert.deepEqual(readdirSync(join(dir, 'user settings', 'streamDaddy')), ['twitch-tokens.json']);
+
+  const again = make({ tokenFile: newFile });
+  await again.load();
+  assert.equal(again.state.status, 'connected');
+});
+
+test('moving the sign-in never overwrites one already in the new place', async () => {
+  const { moveSavedSignIn } = await import('../src/twitch-auth.js');
+  const newFile = join(dir, 'new', 'twitch-tokens.json');
+  await moveSavedSignIn(tokenFile, newFile); // nothing to move: the folder is made, no file appears
+  assert.equal(existsSync(newFile), false);
+  writeFileSync(newFile, 'NEWER');
+  writeFileSync(tokenFile, 'OLDER');
+  assert.equal(await moveSavedSignIn(tokenFile, newFile), newFile);
+  assert.equal(readFileSync(newFile, 'utf8'), 'NEWER');
+  assert.equal(readFileSync(tokenFile, 'utf8'), 'OLDER');
+});
+
+test('if the new place cannot be written the sign-in stays where it was and keeps working', async () => {
+  const { moveSavedSignIn } = await import('../src/twitch-auth.js');
+  writeFileSync(tokenFile, 'KEEP');
+  writeFileSync(join(dir, 'blocker'), ''); // a file where the folder should go
+  assert.equal(await moveSavedSignIn(tokenFile, join(dir, 'blocker', 'twitch-tokens.json')), tokenFile);
+  assert.equal(readFileSync(tokenFile, 'utf8'), 'KEEP');
+});

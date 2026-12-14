@@ -1,11 +1,14 @@
 import http from 'node:http';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { createGame } from './src/game.js';
+import { readFileSync } from 'node:fs';
+import { readFile, writeFile, rename } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createGame, checkSettings, MIN_ROUND_MS, WINNER_PAUSE_MS } from './src/game.js';
 import { createSimulator } from './src/adapters/simulator.js';
 import { createTwitchAdapter } from './src/adapters/twitch.js';
-import { createYouTubeAdapter } from './src/adapters/youtube.js';
-import { createTwitchAuth } from './src/twitch-auth.js';
+import { createYouTubeAdapter, quotaHours } from './src/adapters/youtube.js';
+import { createTwitchAuth, moveSavedSignIn, userSettingsDir } from './src/twitch-auth.js';
 
 const HOST = '127.0.0.1';
 const DEFAULT_PORT = 4747;
@@ -16,8 +19,18 @@ const MAX_SIM_FIELD = 300;
 const SSE_RETRY_MS = 2_000;
 const TOKEN_PLACEHOLDER = '__CONTROL_TOKEN__';
 const PUBLIC_DIR = new URL('./public/', import.meta.url);
-const TWITCH_TOKEN_FILE = new URL('./.twitch-tokens.json', import.meta.url);
-const TWITCH_NOT_SET_UP = 'Twitch sign-in is not set up yet. Add TWITCH_CLIENT_ID to the .env file and restart.';
+// The streamDaddy Twitch application (client type Public). A client ID is
+// public, not a secret: it only names the app on Twitch's sign-in page.
+// TWITCH_CLIENT_ID in the environment replaces it. Never put a token here.
+const DEFAULT_TWITCH_CLIENT_ID = 'tawqcj6dm4wonweuwfco7fcj7bswqw';
+// Where older versions kept the sign-in; it is moved to the user's settings folder at start-up.
+const OLD_TWITCH_TOKEN_FILE = fileURLToPath(new URL('./.twitch-tokens.json', import.meta.url));
+const TWITCH_TOKEN_NAME = 'twitch-tokens.json';
+const SETTINGS_FILE = fileURLToPath(new URL('./.streamdaddy-settings.json', import.meta.url));
+const TWITCH_NOT_SET_UP = 'Twitch sign-in is not set up. Add TWITCH_CLIENT_ID to the .env file and restart.';
+const NOT_SAVED = 'Changed, but it could not be saved on this computer, so it will be forgotten at the next restart.';
+// A stream longer than this is unusual; warn when YouTube's free quota would run out sooner.
+const LONG_STREAM_HOURS = 8;
 const FILES = {
   '/': ['dashboard.html', 'text/html'],
   '/dashboard': ['dashboard.html', 'text/html'],
@@ -65,14 +78,44 @@ function readJson(req) {
 
 const field = (value) => (typeof value === 'string' ? value.slice(0, MAX_SIM_FIELD) : '');
 
+// Saved settings win over the starting values. A missing, damaged or tampered file is ignored.
+function savedSettings(file) {
+  if (!file) return {};
+  try {
+    const checked = checkSettings(JSON.parse(readFileSync(file, 'utf8')));
+    return checked.ok ? checked.settings : {};
+  } catch {
+    return {};
+  }
+}
+
+// Written beside the real file and renamed over it, so a crash cannot leave half a file.
+async function writeWhole(file, text) {
+  await writeFile(`${file}.tmp`, text);
+  await rename(`${file}.tmp`, file);
+}
+
+// Auto rounds reopen joining again and again, and YouTube chat costs quota while joining is open.
+// Worked out for the shortest round, which is the costly case.
+function youtubeWarning(settings, chats) {
+  const inUse = chats.some((chat) => chat.platform === 'youtube' && chat.detail !== 'not configured');
+  if (!inUse || !settings.auto) return null;
+  const shortestRound = Math.min(settings.roundSeconds, MIN_ROUND_MS / 1000);
+  const hours = quotaHours(settings.joinSeconds, settings.joinSeconds + shortestRound + WINNER_PAUSE_MS / 1000);
+  if (hours >= LONG_STREAM_HOURS) return null;
+  return `With auto rounds on, YouTube's free daily allowance for reading chat lasts about ${Math.round(hours)} hours of small rounds. `
+    + 'After that YouTube viewers cannot join until the next day. A shorter join countdown makes it last longer.';
+}
+
 /**
  * Build the whole app: game, chat adapters, HTTP server. Nothing listens until listen().
- * @param {{token?: string, seed?: number, maxPlayers?: number, adapters?: import('./src/adapters/simulator.js').ChatAdapter[],
+ * @param {{token?: string, seed?: number, settings?: Partial<import('./src/game.js').Settings>, settingsFile?: string, adapters?: import('./src/adapters/simulator.js').ChatAdapter[],
  *   twitch?: {auth: ReturnType<typeof createTwitchAuth>, adapter?: import('./src/adapters/simulator.js').ChatAdapter}}} [options]
+ *   settings are the starting values; settingsFile, when given, is where the dashboard's changes are kept.
  *   twitch.auth is the Connect Twitch sign-in; twitch.adapter is the chat adapter it switches on and off.
  */
-export function createApp({ token = randomBytes(24).toString('hex'), seed, maxPlayers, adapters = [], twitch } = {}) {
-  const game = createGame({ seed, maxPlayers });
+export function createApp({ token = randomBytes(24).toString('hex'), seed, settings, settingsFile, adapters = [], twitch } = {}) {
+  const game = createGame({ seed, ...settings, ...savedSettings(settingsFile) });
   const simulator = createSimulator();
   const allAdapters = [simulator, ...adapters];
   const bootId = randomUUID();
@@ -86,14 +129,24 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, maxPl
   let wasJoining = false;
   let ticker;
   let twitchRunning = false;
+  let keptSettings = game.state.settings;
+  let saving = Promise.resolve(true);
 
-  const snapshot = () => JSON.stringify({ ...game.state, chats, twitch: twitch?.auth.state, bootId, now: Date.now() });
+  // `now` lets a page count down without trusting its own clock.
+  const snapshot = () => JSON.stringify({
+    ...game.state, chats, twitch: twitch?.auth.state, youtubeWarning: youtubeWarning(game.state.settings, chats), bootId, now: Date.now(),
+  });
   const broadcast = () => {
     const frame = `data: ${snapshot()}\n\n`;
     for (const client of clients) client.write(frame);
   };
 
   game.onChange((state) => {
+    if (state.settings !== keptSettings) {
+      keptSettings = state.settings;
+      // One write at a time, so the file ends up with the newest settings.
+      if (settingsFile) saving = saving.then(() => writeWhole(settingsFile, JSON.stringify(keptSettings))).then(() => true, () => false);
+    }
     const joining = state.phase === 'joining';
     if (joining !== wasJoining) {
       wasJoining = joining;
@@ -109,7 +162,7 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, maxPl
 
   const startAdapter = (adapter) => {
     const report = (status) => setChatStatus(adapter.platform, status);
-    Promise.resolve(adapter.start((message) => game.handleChat(message), report))
+    Promise.resolve(adapter.start((message) => game.handleChat(message, Date.now()), report))
       .catch((error) => report({ status: 'error', detail: error.message }));
   };
 
@@ -128,9 +181,14 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, maxPl
   const actions = {
     'twitch-connect': () => twitch?.auth.connect() ?? { ok: false, error: TWITCH_NOT_SET_UP },
     'twitch-disconnect': () => twitch?.auth.disconnect() ?? { ok: false, error: TWITCH_NOT_SET_UP },
-    open: () => game.openJoining(),
+    open: () => game.openJoining(Date.now()),
     start: () => game.startRound(Date.now()),
     end: () => game.endRound(),
+    settings: async (body) => {
+      const result = game.setSettings(body, Date.now());
+      if (!result.ok) return result;
+      return await saving ? result : { ok: false, error: NOT_SAVED };
+    },
     'sim-join': ({ count }) => {
       const wanted = Number.isInteger(count) ? Math.min(Math.max(count, 1), MAX_SIM_JOIN) : 1;
       simulator.join(wanted);
@@ -229,8 +287,9 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, maxPl
 }
 
 // TWITCH_ACCESS_TOKEN, when set, wins over the Connect Twitch button.
-function twitchFromEnv(env) {
-  const auth = createTwitchAuth({ clientId: env.TWITCH_CLIENT_ID?.trim(), manualToken: env.TWITCH_ACCESS_TOKEN, tokenFile: TWITCH_TOKEN_FILE });
+async function twitchFromEnv(env) {
+  const tokenFile = await moveSavedSignIn(OLD_TWITCH_TOKEN_FILE, join(userSettingsDir(), TWITCH_TOKEN_NAME));
+  const auth = createTwitchAuth({ clientId: env.TWITCH_CLIENT_ID?.trim() || DEFAULT_TWITCH_CLIENT_ID, manualToken: env.TWITCH_ACCESS_TOKEN, tokenFile });
   const tokens = env.TWITCH_ACCESS_TOKEN ? undefined : auth.tokens;
   return { auth, adapter: createTwitchAdapter({ accessToken: env.TWITCH_ACCESS_TOKEN, tokens, channel: env.TWITCH_CHANNEL }) };
 }
@@ -251,12 +310,16 @@ const optionalInt = (value, name) => {
 async function main() {
   try { process.loadEnvFile(); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   const { env } = process;
-  const twitch = twitchFromEnv(env);
+  const twitch = await twitchFromEnv(env);
+  const maxPlayers = optionalInt(env.MAX_PLAYERS, 'MAX_PLAYERS');
+  const starting = checkSettings(maxPlayers === undefined ? {} : { maxPlayers });
+  if (!starting.ok) throw new Error(`MAX_PLAYERS: ${starting.error}`);
   const app = createApp({
     adapters: env.TWITCH_ACCESS_TOKEN ? [twitch.adapter, ...adaptersFromEnv(env)] : adaptersFromEnv(env),
     twitch: { auth: twitch.auth, adapter: env.TWITCH_ACCESS_TOKEN ? undefined : twitch.adapter },
     seed: optionalInt(env.SEED, 'SEED'),
-    maxPlayers: optionalInt(env.MAX_PLAYERS, 'MAX_PLAYERS') || undefined,
+    settings: starting.settings,
+    settingsFile: SETTINGS_FILE,
   });
   await app.listen(optionalInt(env.PORT, 'PORT') ?? DEFAULT_PORT);
   const base = `http://${HOST}:${app.port}`;

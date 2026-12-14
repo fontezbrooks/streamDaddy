@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRng } from '../src/rng.js';
-import { createGame, planRound, sanitizeName, MIN_ROUND_MS, MAX_ROUND_MS } from '../src/game.js';
+import { createGame, planRound, sanitizeName, MIN_ROUND_MS, MAX_ROUND_MS, MAX_EMPTY_COUNTDOWNS } from '../src/game.js';
 
 const chat = (userId, text = '!join', platform = 'twitch', displayName = userId) => ({ platform, userId, displayName, text });
 
@@ -42,7 +42,7 @@ test('planRound drops everyone except exactly one winner', () => {
   }
 });
 
-test('planRound lasts 1 to 3 minutes and ends on the final drop', () => {
+test('planRound lasts 1 to 5 minutes and ends on the final drop', () => {
   for (const n of [2, 10, 30, 50]) {
     const plan = planRound(ids(n), createRng(1));
     assert.ok(plan.durationMs >= MIN_ROUND_MS && plan.durationMs <= MAX_ROUND_MS, `n=${n} ${plan.durationMs}`);
@@ -215,4 +215,268 @@ test('listeners are told about every change', () => {
   game.handleChat(chat('a'));
   game.handleChat(chat('a'));
   assert.equal(calls, 2);
+});
+
+// --- timed rounds, the player limit, auto rounds, settings ---
+
+const SECOND = 1000;
+const join = (game, count, now = 0, from = 0) => { for (let i = from; i < from + count; i++) game.handleChat(chat(`user${i}`), now); };
+
+test('nothing counts down before the streamer opens the round', () => {
+  const game = createGame({ seed: 1 });
+  assert.equal(game.state.joinEndsAt, null);
+  game.tick(10 * 60 * SECOND);
+  assert.equal(game.state.phase, 'idle');
+});
+
+test('opening the round starts a 60 second countdown that starts the round by itself', () => {
+  const game = createGame({ seed: 1 });
+  game.openJoining(1000);
+  assert.equal(game.state.joinEndsAt, 61_000);
+  join(game, 2, 2000);
+  game.tick(60_999);
+  assert.equal(game.state.phase, 'joining');
+  game.tick(61_000);
+  assert.equal(game.state.phase, 'running');
+  assert.equal(game.state.round.startedAt, 61_000);
+  assert.equal(game.state.joinEndsAt, null);
+});
+
+test('the countdown length is a setting', () => {
+  const game = createGame({ seed: 1, joinSeconds: 15 });
+  game.openJoining(0);
+  assert.equal(game.state.joinEndsAt, 15_000);
+});
+
+test('reaching the player limit starts the round at once', () => {
+  const game = createGame({ seed: 1, maxPlayers: 3 });
+  game.openJoining(0);
+  join(game, 2, 4000);
+  assert.equal(game.state.phase, 'joining');
+  join(game, 1, 5000, 2);
+  assert.equal(game.state.phase, 'running');
+  assert.equal(game.state.round.startedAt, 5000);
+  assert.equal(game.handleChat(chat('late'), 5001), false);
+  assert.equal(game.state.players.length, 3);
+});
+
+test('a player limit of 0 means no limit', () => {
+  const game = createGame({ seed: 1, maxPlayers: 0 });
+  game.openJoining(0);
+  join(game, 120);
+  assert.equal(game.state.players.length, 120);
+  assert.equal(game.state.phase, 'joining');
+});
+
+test('with fewer than 2 players the countdown restarts and joining stays open', () => {
+  const game = createGame({ seed: 1 });
+  game.openJoining(0);
+  join(game, 1);
+  game.tick(60_000);
+  assert.equal(game.state.phase, 'joining');
+  assert.equal(game.state.joinEndsAt, 120_000);
+  assert.equal(game.state.players.length, 1);
+  join(game, 1, 70_000, 1);
+  game.tick(120_000);
+  assert.equal(game.state.phase, 'running');
+});
+
+// --- joining closes by itself when nobody joins ---
+
+const MINUTE = 60_000;
+/** Lets `count` one-minute countdowns end, starting at `from`, and returns the time afterwards. */
+const emptyCountdowns = (game, count, from = 0) => {
+  for (let i = 1; i <= count; i++) game.tick(from + i * MINUTE);
+  return from + count * MINUTE;
+};
+
+test('the number of tries before joining closes is 5', () => {
+  assert.equal(MAX_EMPTY_COUNTDOWNS, 5);
+});
+
+test('after 4 countdowns with too few players joining is still open', () => {
+  const game = createGame({ seed: 1, auto: true });
+  game.openJoining(0);
+  join(game, 1);
+  emptyCountdowns(game, 4);
+  assert.equal(game.state.phase, 'joining');
+  assert.equal(game.state.joinEndsAt, 5 * MINUTE);
+  assert.equal(game.state.settings.auto, true);
+  assert.equal(game.state.notice, null);
+});
+
+test('after 5 countdowns with too few players joining closes, auto goes off and the state says why', () => {
+  const game = createGame({ seed: 1, auto: true });
+  game.openJoining(0);
+  join(game, 1);
+  emptyCountdowns(game, 5);
+  assert.equal(game.state.phase, 'idle');
+  assert.equal(game.state.joinEndsAt, null);
+  assert.deepEqual(game.state.players, []);
+  assert.equal(game.state.settings.auto, false);
+  assert.equal(game.state.notice, 'Joining closed and auto rounds are off, because 5 countdowns in a row ended with fewer than 2 players.');
+  game.tick(60 * MINUTE);
+  assert.equal(game.state.phase, 'idle', 'nothing reopens');
+});
+
+test('after joining closed by itself, Open round starts over with a fresh count and no message', () => {
+  const game = createGame({ seed: 1 });
+  game.openJoining(0);
+  const closedAt = emptyCountdowns(game, 5);
+  assert.equal(game.state.phase, 'idle');
+  assert.deepEqual(game.openJoining(closedAt), { ok: true });
+  assert.equal(game.state.phase, 'joining');
+  assert.equal(game.state.notice, null);
+  emptyCountdowns(game, 4, closedAt);
+  assert.equal(game.state.phase, 'joining', 'the earlier 5 tries do not count');
+  game.tick(closedAt + 5 * MINUTE);
+  assert.equal(game.state.phase, 'idle');
+});
+
+test('the count of empty countdowns starts again after a round', () => {
+  const game = createGame({ seed: 1, auto: true });
+  game.openJoining(0);
+  let now = emptyCountdowns(game, 4);
+  join(game, 2, now);
+  game.tick(now += MINUTE); // the 5th countdown has 2 players: the round starts
+  assert.equal(game.state.phase, 'running');
+  game.tick(now += MINUTE); // 2 players take one minute
+  assert.equal(game.state.phase, 'finished');
+  game.tick(now += 10_000); // auto reopens
+  assert.equal(game.state.phase, 'joining');
+  now = emptyCountdowns(game, 4, now);
+  assert.equal(game.state.phase, 'joining', '4 tries before the round plus 4 after do not close it');
+  assert.equal(game.state.settings.auto, true);
+  game.tick(now + MINUTE);
+  assert.equal(game.state.phase, 'idle');
+  assert.equal(game.state.settings.auto, false);
+});
+
+test('End round by the streamer leaves no message', () => {
+  const game = createGame({ seed: 1 });
+  game.openJoining(0);
+  game.endRound();
+  assert.equal(game.state.notice, null);
+});
+
+test('End round during the countdown stops it', () => {
+  const game = createGame({ seed: 1 });
+  game.openJoining(0);
+  join(game, 3);
+  game.endRound();
+  assert.equal(game.state.phase, 'idle');
+  assert.equal(game.state.joinEndsAt, null);
+  game.tick(60_000);
+  assert.equal(game.state.phase, 'idle');
+});
+
+const finishedAutoGame = (options = {}) => {
+  const game = createGame({ seed: 1, auto: true, ...options });
+  game.openJoining(0);
+  join(game, 2);
+  game.tick(60_000);
+  game.tick(120_000); // 2 players take one minute
+  assert.equal(game.state.phase, 'finished');
+  return game;
+};
+
+test('auto: the winner shows for about 10 seconds, then joining reopens with its countdown', () => {
+  const game = finishedAutoGame();
+  const winner = game.state.winner;
+  assert.equal(game.state.reopenAt, 130_000);
+  game.tick(129_999);
+  assert.equal(game.state.phase, 'finished');
+  game.tick(130_000);
+  assert.equal(game.state.phase, 'joining');
+  assert.equal(game.state.joinEndsAt, 190_000);
+  assert.deepEqual(game.state.players, []);
+  assert.equal(game.state.winner, null);
+  assert.deepEqual(game.state.lastWinner, winner);
+});
+
+test('auto is off by default: a finished round stays finished', () => {
+  const game = finishedAutoGame({ auto: false });
+  assert.equal(game.state.reopenAt, null);
+  game.tick(10 * 60 * SECOND);
+  assert.equal(game.state.phase, 'finished');
+});
+
+test('End round switches auto off, so nothing reopens', () => {
+  const game = finishedAutoGame();
+  game.endRound();
+  assert.equal(game.state.settings.auto, false);
+  game.tick(10 * 60 * SECOND);
+  assert.equal(game.state.phase, 'idle');
+
+  const running = createGame({ seed: 1, auto: true });
+  running.openJoining(0);
+  join(running, 2);
+  running.startRound(0);
+  running.endRound();
+  assert.equal(running.state.settings.auto, false);
+  assert.equal(running.state.winner, null);
+});
+
+test('switching auto on or off after a round takes effect at once', () => {
+  const game = finishedAutoGame({ auto: false });
+  game.setSettings({ auto: true }, 125_000);
+  assert.equal(game.state.reopenAt, 135_000);
+  game.setSettings({ auto: false }, 126_000);
+  assert.equal(game.state.reopenAt, null);
+});
+
+test('round length: 30 s plus 3 s a player, at least a minute, never past the configured length', () => {
+  const seconds = (count, maxMs) => planRound(ids(count), createRng(1), maxMs).durationMs / SECOND;
+  assert.deepEqual([2, 10, 50, 100, 500].map((n) => seconds(n)), [60, 60, 180, 300, 300]);
+  assert.equal(seconds(50, 120_000), 120);
+  assert.equal(seconds(2, 20_000), 20);
+});
+
+test('a round never runs past its configured length and always has a winner by then', () => {
+  for (const [roundSeconds, count] of [[300, 200], [20, 5], [10, 40]]) {
+    const game = createGame({ seed: 7, maxPlayers: 0, roundSeconds });
+    game.openJoining(0);
+    join(game, count);
+    game.startRound(1000);
+    assert.ok(game.state.round.durationMs <= roundSeconds * SECOND);
+    game.tick(1000 + roundSeconds * SECOND - 1);
+    game.tick(1000 + roundSeconds * SECOND);
+    assert.equal(game.state.phase, 'finished', `${count} players, ${roundSeconds} s`);
+    assert.equal(game.state.players.filter((p) => !p.out).length, 1);
+  }
+});
+
+test('settings that make no sense are refused and the old ones kept', () => {
+  const game = createGame({ seed: 1 });
+  const before = game.state.settings;
+  const bad = [{ joinSeconds: 'soon' }, { joinSeconds: 4 }, { joinSeconds: 601 }, { joinSeconds: 1.5 }, { roundSeconds: 9 }, { roundSeconds: 3601 },
+    { maxPlayers: 1 }, { maxPlayers: -1 }, { maxPlayers: 1001 }, { auto: 'yes' }, { nope: 1 }, { joinSeconds: 30, maxPlayers: 1 }, null, 'x'];
+  for (const patch of bad) {
+    const result = game.setSettings(patch, 0);
+    assert.equal(result.ok, false, JSON.stringify(patch));
+    assert.ok(result.error.length > 10);
+    assert.equal(game.state.settings, before);
+  }
+  assert.deepEqual(before, { joinSeconds: 60, roundSeconds: 300, maxPlayers: 50, auto: false });
+  assert.throws(() => createGame({ maxPlayers: 1 }));
+});
+
+test('good settings are kept; countdown and round length apply from the next one', () => {
+  const game = createGame({ seed: 1 });
+  game.openJoining(0);
+  assert.equal(game.setSettings({ joinSeconds: 30, roundSeconds: 600, maxPlayers: 0, auto: true }, 0).ok, true);
+  assert.deepEqual(game.state.settings, { joinSeconds: 30, roundSeconds: 600, maxPlayers: 0, auto: true });
+  assert.equal(game.state.joinEndsAt, 60_000, 'the countdown already running is left alone');
+  game.endRound();
+  game.openJoining(0);
+  assert.equal(game.state.joinEndsAt, 30_000);
+});
+
+test('lowering the player limit to the number already in starts the round at once', () => {
+  const game = createGame({ seed: 1 });
+  game.openJoining(0);
+  join(game, 5);
+  game.setSettings({ maxPlayers: 4 }, 9000);
+  assert.equal(game.state.phase, 'running');
+  assert.equal(game.state.round.startedAt, 9000);
 });
