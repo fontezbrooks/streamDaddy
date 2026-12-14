@@ -1,13 +1,16 @@
 # streamDaddy
 
-A chat game a streamer runs on their own stream. Viewers type `!join`, the streamer presses **Start round**, the round plays itself and one winner is announced. An appDaddyStudios project; "streamDaddy" is a working name.
+A chat game a streamer runs on their own stream. The streamer presses **Open round**, viewers type `!join` while a countdown runs, the round starts and plays itself, and one winner is announced. An appDaddyStudios project; "streamDaddy" is a working name.
 
 This is the first version. It runs on the streamer's own computer only: no accounts, no payments, no database, nothing deployed.
 
 | Full view | Overlay | Dashboard |
 |---|---|---|
-| ![Full view mid-round](docs/full-view-running.png) | ![Overlay mid-round](docs/overlay-running.png) | ![Dashboard after a round](docs/dashboard-winner.png) |
+| ![Full view during the join countdown](docs/full-view-countdown.png) | ![Overlay during the join countdown](docs/overlay-countdown.png) | ![Dashboard during the join countdown](docs/dashboard-countdown.png) |
+| ![Full view mid-round](docs/full-view-running.png) | ![Overlay mid-round](docs/overlay-running.png) | ![Dashboard after a round, auto on](docs/dashboard-winner.png) |
 | ![Full view winner](docs/full-view-winner.png) | ![Overlay winner](docs/overlay-winner.png) | |
+
+(The pictures use a 15-second countdown and auto rounds, with fake chatters.)
 
 ## Run it
 
@@ -23,7 +26,7 @@ It prints three addresses:
 - `http://127.0.0.1:4747/full` — full-screen view, for a main scene.
 - `http://127.0.0.1:4747/overlay` — small transparent overlay, for a Just Chatting scene.
 
-To try it with no accounts: open the dashboard, press **Open joining**, press **Add fake chatters**, press **Start round**, and watch `/full` or `/overlay` in another tab.
+To try it with no accounts: open the dashboard, press **Open round**, press **Add fake chatters**, and watch `/full` or `/overlay` in another tab. The round starts when the countdown ends; **Start now** skips the wait.
 
 Run the tests with `npm test`.
 
@@ -32,9 +35,9 @@ Settings go in a `.env` file (copy `.env.example`) or in real environment variab
 | Variable | Default | Meaning |
 |---|---|---|
 | `PORT` | `4747` | Port on 127.0.0.1. |
-| `MAX_PLAYERS` | `50` | Player cap per round. |
+| `MAX_PLAYERS` | `50` | Starting value of the player limit. `0` means no limit. Once settings are saved on the dashboard, the saved value is used instead. |
 | `SEED` | random each round | A fixed number makes every round repeatable. Testing only. |
-| `TWITCH_CLIENT_ID` | unset | Switches on the **Connect Twitch** button. See Twitch below. |
+| `TWITCH_CLIENT_ID` | the built-in streamDaddy app | Only for using your own Twitch application instead of the built-in one. See Twitch below. |
 | `TWITCH_ACCESS_TOKEN`, `TWITCH_CHANNEL` | unset | The manual Twitch route. See Twitch below. |
 | `YOUTUBE_API_KEY`, `YOUTUBE_VIDEO_ID` | unset | See YouTube below. |
 
@@ -57,10 +60,29 @@ Every player stands on a trapdoor. Every few seconds one trapdoor either rattles
 
 - Viewers join with `!join` while joining is open. Nothing else in chat does anything, and `!join` does nothing at any other time.
 - A second `!join` from the same player does nothing. A player is a platform plus a user id, so "Sam" on Twitch and "Sam" on YouTube are two players.
-- At most 50 players per round (`MAX_PLAYERS`). A round needs at least 2.
-- A round lasts 30 seconds plus 3 seconds per player, never less than 1 minute or more than 3. Nine players take 1 minute, 20 take 1.5 minutes, 50 take 3.
-- **End round** stops everything and clears the screen. A round stopped early has no winner.
+- **Open round** opens joining and starts the join countdown, 1 minute unless changed. Nothing counts down before the streamer presses it. At zero the round starts by itself. **Start now** starts it sooner.
+- The player limit (50 unless changed) is a maximum, not a number to wait for. If it is reached before the countdown ends, the round starts at once. `0` means no limit.
+- A round needs 2 players. If the countdown ends with fewer, joining stays open and the countdown starts again; the views and the dashboard say how many more players are needed. After 5 countdowns in a row with fewer than 2 players, joining closes by itself, exactly as **End round** does: the screen clears, auto is switched off, and the dashboard says why. A round that starts sets the count back to zero. Press **Open round** to start over.
+- The 5 is fixed in the code (`MAX_EMPTY_COUNTDOWNS` in `src/game.js`); it is not a dashboard setting.
+- A round lasts 30 seconds plus 3 seconds per player, never less than 1 minute and never more than the longest round set on the dashboard (5 minutes unless changed). With that default: 2 players take 1 minute, 10 take 1 minute, 50 take 3 minutes, 90 or more take 5 minutes. There is always a winner by the end.
+- The overlay and the full view show the join countdown, then the round's time left. They count from the server's time, so a page that loads or reconnects midway, or a computer with a wrong clock, still shows the right time.
+- **End round** stops the countdown or the round and clears the screen, with no winner. It also switches auto off.
 - Every player has the same chance. The server shuffles the players with a seeded random source when the round starts; the shuffle is the drop order and the last name is the winner. The pages only ever receive what has already happened.
+
+### Round settings
+
+On the dashboard, under **Round settings**:
+
+| Setting | Default | Allowed | Applies |
+|---|---|---|---|
+| Join countdown | 60 seconds | 5 to 600 | From the next countdown. |
+| Longest round | 300 seconds | 10 to 3600 | From the next round. |
+| Player limit | 50 | 0 (no limit), or 2 to 1000 | At once. If that many are already in, the round starts. |
+| Auto | off | on or off | At once. |
+
+With **Auto** on, a finished round shows its winner for 10 seconds, then joining reopens with its countdown, and so on until **End round**. Auto never starts anything by itself before the first **Open round**.
+
+The server checks every value and refuses ones outside the table. Saved settings are kept in `.streamdaddy-settings.json` in the game's folder (git-ignored) and used again after a restart. Delete that file to go back to the defaults.
 
 Why this design: it needs no steering, so it works for viewers who only watch. Each viewer has one thing to look for, their own name, and the count going down builds to a single moment. It reads at overlay size, where the whole game is a number, one line of text and, near the end, the last few names. And it is not a marble race or anyone else's game.
 
@@ -72,13 +94,17 @@ Chat platforms sit behind one small interface (`src/adapters/`): each adapter ha
 
 Always on. The dashboard's Simulator section adds fake chatters or sends any message as a named chatter.
 
-### Twitch (built, not run against the real Twitch)
+### Twitch
 
 Reads chat the way Twitch recommends: EventSub over WebSocket, subscribing to `channel.chat.message`. There are two ways to sign in. Use the button unless you have a reason not to.
 
-Everything below has been tested only against a local fake of Twitch (`dev/fake-twitch.js`). It has never talked to the real Twitch, because no Twitch application is registered yet.
+The streamDaddy Twitch application's client ID is built into the game, so a streamer only presses **Connect Twitch**. Nothing goes in `.env`. A client ID is public, not a secret: it only names the app on Twitch's sign-in page.
 
-#### Register the application (once, by whoever publishes the game)
+Fontez connected the real Twitch on his own channel and a `!join` registered. Everything else below has been tested only against a local fake of Twitch (`dev/fake-twitch.js`).
+
+#### Using your own Twitch application (optional)
+
+Only needed if you do not want to use the built-in one.
 
 1. Go to <https://dev.twitch.tv/console/apps> and press **Register Your Application**.
 2. **Name:** any name nobody else has used, for example `streamDaddy`.
@@ -91,7 +117,7 @@ Everything below has been tested only against a local fake of Twitch (`dev/fake-
    TWITCH_CLIENT_ID=the-client-id
    ```
 
-A client ID is public, not a secret. One client ID serves every streamer who uses the game.
+A value in `TWITCH_CLIENT_ID` wins over the built-in client ID. A sign-in saved under one client ID is not used with another: press **Connect Twitch** again after changing it.
 
 #### The Connect Twitch button
 
@@ -104,7 +130,7 @@ A client ID is public, not a secret. One client ID serves every streamer who use
 3. Within a few seconds the dashboard says **Connected as _your-name_** and the game starts reading your own channel's chat. Set `TWITCH_CHANNEL` only if you want it to read a different channel.
 4. **Disconnect** signs out: the saved sign-in is deleted from this computer and Twitch is told to cancel the token. To be sure nothing is left on Twitch's side, also remove the app at <https://www.twitch.tv/settings/connections>.
 
-No restart is needed for any of this. If there is no `TWITCH_CLIENT_ID`, the button is greyed out and says so; the rest of the game works as before.
+No restart is needed for any of this.
 
 What runs out, and when:
 
@@ -115,7 +141,15 @@ What runs out, and when:
 | The saved sign-in (refresh token) | 30 days from the last time the game used it | Run the game at least once every 30 days and it never runs out. If it does, the dashboard asks you to press **Connect Twitch** again. |
 | Any of it, if you disconnect the app in your Twitch settings or change your Twitch password | Ends at once | The dashboard says Twitch no longer accepts the sign-in and asks you to connect again. |
 
-Where the sign-in is kept: one file, `.twitch-tokens.json`, in the game's folder. It is readable only by your user account (mode 0600 on macOS and Linux; on Windows it relies on your user folder's normal protection), it is in `.gitignore`, and it is replaced in one step so a crash cannot leave half a file. The tokens never go to any page, log or error message. Treat the file like a password: do not share or upload it.
+Where the sign-in is kept: one file, `twitch-tokens.json`, in your own settings folder, outside the game's folder:
+
+| System | Folder |
+|---|---|
+| Windows | `%APPDATA%\streamDaddy` |
+| macOS | `~/Library/Application Support/streamDaddy` |
+| Linux | `$XDG_CONFIG_HOME/streamDaddy`, or `~/.config/streamDaddy` |
+
+It is readable only by your user account (folder mode 0700 and file mode 0600 on macOS and Linux; on Windows the folder is inside your own profile, which other ordinary accounts cannot read). It is replaced in one step so a crash cannot leave half a file. Older versions kept it as `.twitch-tokens.json` in the game's folder: the first start of this version moves that file to the new place, keeps you signed in, and removes the old copy. If the new folder cannot be written, the old file stays where it is and keeps working. The tokens never go to any page, log or error message. Treat the file like a password: do not share or upload it.
 
 #### The manual route: `TWITCH_ACCESS_TOKEN`
 
@@ -130,7 +164,7 @@ Leave `TWITCH_CHANNEL` empty to read the token owner's own channel. A pasted tok
 
 **Which one wins:** if `TWITCH_ACCESS_TOKEN` is set, it is used and the **Connect Twitch** button is switched off, with a note saying why. Remove that line and restart to use the button.
 
-#### Try the button without a Twitch application
+#### Try the button against a fake Twitch
 
 ```sh
 npm run fake-twitch
@@ -153,6 +187,16 @@ Uses the YouTube Data API v3 `liveChatMessages.list`, which can read a public li
 
 Known limits: each read of chat costs 5 of the default 10,000 quota units a day, so the adapter only reads chat while joining is open (about 60 units for a one-minute join window if YouTube asks for a 5-second wait between reads). It works for public chats only; members-only chats need OAuth, which is not built.
 
+How long the 10,000 units last depends on how much of the time joining is open:
+
+| Use | Joining is open | Lasts about |
+|---|---|---|
+| Auto on, 1-minute countdown, 5-minute rounds (90 or more players) | 1 minute in every 6 | 17 hours |
+| Auto on, 1-minute countdown, 3-minute rounds (50 players) | 1 minute in every 4 | 11.5 hours |
+| Auto on, 1-minute countdown, 1-minute rounds (up to 10 players) | 1 minute in every 2 | 6 hours |
+
+When auto is on, YouTube is set up, and the small-round figure is under 8 hours, the dashboard shows a warning with these numbers. When the units run out, YouTube viewers cannot join until the quota resets (midnight Pacific time). If nobody joins, joining closes by itself after 5 countdowns (5 minutes with the default countdown, about 300 units), so a forgotten open round no longer uses up the day. A round kept open with at least 2 players starting each time is the cases in the table.
+
 ### Kick (not built)
 
 Kick's official API delivers chat messages only as webhooks to a public internet address. This server listens on 127.0.0.1 only, so Kick cannot reach it without a tunnel or a hosted relay. That is a later decision, not a version 1 feature.
@@ -160,38 +204,48 @@ Kick's official API delivers chat messages only as webhooks to a public internet
 ## Safety
 
 - The server listens on 127.0.0.1 only and refuses requests addressed to any other host name.
-- Control actions (open, start, end, simulator, Connect Twitch, Disconnect) need a secret token that only the dashboard page carries, a new one each time the server starts. A request that names another website as its origin is refused even with the token. Pages cannot be put in a frame.
+- Control actions (open, start, end, settings, simulator, Connect Twitch, Disconnect) need a secret token that only the dashboard page carries, a new one each time the server starts. A request that names another website as its origin is refused even with the token. Pages cannot be put in a frame.
 - Chat names and text are treated as untrusted. Names are cut to 24 characters with control characters removed, text to 200 characters, and the pages write them as plain text, never as HTML.
-- Secrets are read from the environment. `.env` is in `.gitignore`.
-- The Twitch sign-in is kept in one private, git-ignored file and never sent to a page. The sign-in code is given only to the dashboard, not to the full view or the overlay.
+- Secrets are read from the environment. `.env` is in `.gitignore`. The only Twitch value in the code is the public client ID.
+- The Twitch sign-in is kept in one private file in your own settings folder and never sent to a page. The sign-in code is given only to the dashboard, not to the full view or the overlay.
 
 ## What has and has not been run live
 
 Run, in a real browser, with the simulator:
 
-- Two full rounds, 9 players and 20 players: open joining, joins, start, drops, winner, on the dashboard, the full view and the overlay at 400×300.
+- Timed rounds with short settings: a 10-second countdown and a 6-player round that started by itself, an auto round after it, and **End round** during the third countdown, on the dashboard, the full view and the overlay at 400×300. The overlay's computer clock was set an hour wrong and it showed the same countdown as the others.
+- A 20-player round with a 15-second countdown, for the pictures above.
 - A chatter named `<img src=x onerror=alert(1)>` joined, showed as plain text on all three pages, and happened to win.
 - A repeated `!join` from the same chatter was ignored.
 - The server was stopped and started again; the views reconnected and the dashboard's controls worked without a manual reload.
 
 Not run live:
 
-- **Twitch and YouTube adapters.** They are tested only against messages copied from the platforms' documentation and against fake connections. They have never connected to a real channel, because that needs an app registration and credentials.
-- **Connect Twitch.** The button, the token renewal and every failure message were run in a real browser, but against the local fake of Twitch only. Nothing has run against the real Twitch.
+- **Twitch.** Fontez connected his own channel with the button and one `!join` registered. Token renewal, the 4-hour and 30-day expiries and every failure message have run against the local fake of Twitch only. No timed or auto round has run with real Twitch chat.
+- **YouTube adapter.** Tested only against messages copied from YouTube's documentation and fake connections. It has never read a real live chat, and the quota figures above are arithmetic, not measurements.
+- **The sign-in move.** Run against made-up files only, on macOS. Not run on Windows or Linux.
+- **Full-length rounds.** The 1-minute countdown and 5-minute rounds were run with a fake clock in the tests, not by waiting.
 - **OBS.** The pages have not been loaded in an OBS browser source.
-- **A real crowd.** Nothing has been tried with real chat speed or more than 20 players on screen.
+- **A real crowd.** Nothing has been tried with real chat speed or more than 20 players on screen. The full view has not been looked at with 50 or more names.
 
 ## Layout
 
 ```
 server.js               HTTP server, live updates, control protection, start-up
-src/game.js             join rules and the round engine
+src/game.js             join rules, countdowns, settings and the round engine
 src/rng.js              seedable random source
 src/adapters/           simulator, Twitch, YouTube
-src/twitch-auth.js      Connect Twitch: sign-in, token renewal, the private token file
+src/twitch-auth.js      Connect Twitch: sign-in, token renewal, the private token file and where it lives
 dev/fake-twitch.js      a local stand-in for Twitch, for tests and for trying the button
 public/                 dashboard, full view, overlay (one script, one stylesheet)
 test/                   node:test suites
 ```
 
 No dependencies. The live updates are server-sent events, which browsers reconnect on their own.
+
+## How we work
+
+- `main` on GitHub is the source of truth. Nobody pushes to it directly.
+- Every change gets its own branch (`feat/...`, `fix/...`, `docs/...`) and a pull request.
+- Fontez reviews and merges the pull request.
+- After a merge, update local `main`: `git switch main && git pull`.
