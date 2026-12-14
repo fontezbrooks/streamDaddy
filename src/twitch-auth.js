@@ -5,7 +5,9 @@
 //
 // Tokens live in this module and in one private file. They never go into the
 // state, an error message or a log: every message below is fixed text.
-import { readFile, writeFile, rename, rm, chmod } from 'node:fs/promises';
+import { readFile, writeFile, rename, rm, chmod, mkdir, copyFile, access, constants } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fatal } from './adapters/twitch.js';
 
@@ -17,14 +19,53 @@ const DEFAULT_CODE_LIFE_S = 1800;
 const DEFAULT_POLL_S = 5;
 const SLOW_DOWN_S = 5;
 const PRIVATE_MODE = 0o600;
+const PRIVATE_DIR_MODE = 0o700;
+const APP_FOLDER = 'streamDaddy';
+
+/**
+ * The user's own settings folder for this app. Other accounts on the computer cannot read it.
+ * @param {{platform?: string, env?: Record<string, string | undefined>, home?: string}} [where] replaceable for tests
+ * @returns {string}
+ */
+export function userSettingsDir({ platform = process.platform, env = process.env, home = homedir() } = {}) {
+  if (platform === 'win32') return join(env.APPDATA || join(home, 'AppData', 'Roaming'), APP_FOLDER);
+  if (platform === 'darwin') return join(home, 'Library', 'Application Support', APP_FOLDER);
+  return join(env.XDG_CONFIG_HOME || join(home, '.config'), APP_FOLDER);
+}
+
+const exists = (file) => access(file).then(() => true, () => false);
+
+/**
+ * Carry a sign-in saved by an older version over to its new place. The old
+ * file is removed only once the new one is in place, and a sign-in already in
+ * the new place is never overwritten.
+ * @param {string} oldFile
+ * @param {string} newFile
+ * @returns {Promise<string>} the file to use: newFile, or oldFile if the new place cannot be written
+ */
+export async function moveSavedSignIn(oldFile, newFile) {
+  try {
+    await mkdir(dirname(newFile), { recursive: true, mode: PRIVATE_DIR_MODE });
+    if (await exists(newFile) || !await exists(oldFile)) return newFile;
+    const temporary = `${newFile}.tmp`;
+    await rm(temporary, { force: true });
+    await copyFile(oldFile, temporary, constants.COPYFILE_EXCL); // copy, not rename: the folders may be on different disks
+    await chmod(temporary, PRIVATE_MODE);
+    await rename(temporary, newFile);
+  } catch {
+    return oldFile;
+  }
+  await rm(oldFile, { force: true }).catch(() => {});
+  return newFile;
+}
 
 const AGAIN = 'Press Connect Twitch to sign in again.';
 const MESSAGES = {
-  unconfigured: 'Twitch sign-in is not set up yet. Add TWITCH_CLIENT_ID to the .env file and restart. The README says how to get one.',
+  unconfigured: 'Twitch sign-in is not set up. This copy has no client ID. Add TWITCH_CLIENT_ID to the .env file and restart.',
   manual: 'Using the token from TWITCH_ACCESS_TOKEN in the .env file. To use this button instead, remove that line and restart.',
   alreadyConnected: 'Twitch is already connected.',
   offline: 'Could not reach Twitch. Check your internet connection and try again.',
-  badClient: 'Twitch did not accept the client ID. Check TWITCH_CLIENT_ID in the .env file.',
+  badClient: 'Twitch did not accept the client ID. If TWITCH_CLIENT_ID is set in the .env file, check it or remove it.',
   unexpected: 'Twitch gave an answer this app did not understand. Press Connect Twitch to try again.',
   retrying: 'Having trouble reaching Twitch. Still trying.',
   codeExpired: 'The code ran out before it was used. Press Connect Twitch to get a new one.',
