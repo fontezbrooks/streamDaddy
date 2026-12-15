@@ -10,6 +10,8 @@
 .rps-stage {
   --rps-twitch: #9146ff;
   --rps-youtube: #ff0033;
+  /* The streamer's side: a teal, so it is neither chat's colour. White text on it has a contrast of 4.6 to 1. */
+  --rps-streamer: #008573;
   --rps-ink: #f6f2ff;
   --rps-gold: #ffc53d;
   box-sizing: border-box;
@@ -21,6 +23,7 @@
 .rps-stage * { box-sizing: border-box; margin: 0; min-width: 0; }
 .rps-twitch { --rps-side: var(--rps-twitch); }
 .rps-youtube { --rps-side: var(--rps-youtube); }
+.rps-streamer { --rps-side: var(--rps-streamer); }
 
 .rps-title { font-weight: 800; letter-spacing: 0.2em; text-transform: uppercase; color: var(--rps-gold); }
 .rps-clock { font-weight: 800; font-variant-numeric: tabular-nums; color: var(--rps-gold); }
@@ -87,9 +90,11 @@
 /* --- match over: the winner's colour fills the frame --- */
 .rps-stage[data-phase='finished'][data-winner='twitch'] { background: var(--rps-twitch); }
 .rps-stage[data-phase='finished'][data-winner='youtube'] { background: var(--rps-youtube); }
-.rps-overlay[data-phase='finished'][data-winner='twitch'], .rps-overlay[data-phase='finished'][data-winner='youtube'] { background: transparent; }
+.rps-stage[data-phase='finished'][data-winner='streamer'] { background: var(--rps-streamer); }
+.rps-overlay[data-phase='finished'][data-winner] { background: transparent; }
 .rps-overlay[data-phase='finished'][data-winner='twitch']::before { background: var(--rps-twitch); border-color: #fff; }
 .rps-overlay[data-phase='finished'][data-winner='youtube']::before { background: var(--rps-youtube); border-color: #fff; }
+.rps-overlay[data-phase='finished'][data-winner='streamer']::before { background: var(--rps-streamer); border-color: #fff; }
 .rps-stage[data-phase='finished'] .rps-title, .rps-stage[data-phase='finished'] .rps-clock { color: #fff; }
 .rps-stage[data-phase='finished'] .rps-hand-fill { fill: #fff; }
 .rps-stage[data-phase='finished'] .rps-hand-edge { fill: #0000004d; stroke: #0000004d; }
