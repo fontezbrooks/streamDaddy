@@ -253,11 +253,11 @@ function describe(facts, hideNames) {
   };
   const plainWord = () => {
     if (!sentence || !first?.[0].held?.isOurs) return NOT_TRIED;
-    if (!sentence.held) return 'PASS. No: only !rock is caught.';
+    if (!sentence.held) return sentence.chat ? 'PASS. No: only !rock is caught.' : `${NOT_TRIED}. The sentence never arrived anywhere.`;
     if (!sentence.held.isOurs) return `${NOT_TRIED}. Something else on the channel held the sentence.`;
     const good = spellings.find((spelling) => spelling.works);
     if (good) return `PASS. Yes with "!rock", but written as "${good.term}" only !rock is caught.`;
-    return `FAIL. Yes, "rock" in a sentence is caught.${spellings.length ? ` So it is with ${spellings.map(({ term }) => `"${term}"`).join(' and ')}, or those miss !rock.` : ' Other spellings were not tried.'}`;
+    return `FAIL. Yes, "rock" in a sentence is caught.${spellings.length ? ` Written as ${spellings.map(({ term }) => `"${term}"`).join(' or ')} it did not work either.` : ' Other spellings were not tried.'}`;
   };
   const changed = () => {
     if (!burst) return NOT_TRIED;
@@ -300,7 +300,8 @@ export async function runTest({ say, ask, signal }, { clientId, noteFile, fetch 
   const ids = new Set(); // blocked terms that count as the test's
   const openRoles = new Set(); // commands the streamer still has to type
   let seen = [];
-  let bystanders = 0;
+  let others = 0; // messages caught by the test's words that the test did not ask for
+  const requested = new Set(); // every text the test asked someone to type
   let viewer = null;
   let link = null;
   let before = null;
@@ -329,10 +330,10 @@ export async function runTest({ say, ask, signal }, { clientId, noteFile, fetch 
   function onEvent(metadata, event) {
     const isHeld = metadata.subscription_type === HOLD_EVENT;
     const userId = isHeld ? event.user_id : event.chatter_user_id;
-    const isTester = userId === twitch.user.id || userId === viewer?.id;
+    const isTest = (userId === twitch.user.id || userId === viewer?.id) && requested.has(simple(event.message.text));
     const isOurs = isHeld && event.reason === 'blocked_term' && Boolean(event.blocked_term?.terms_found?.some((term) => ids.has(term.term_id)));
-    if (isHeld && isTester && note.value) note.save({ held: [...note.value.held, event.message_id] });
-    else if (isOurs) bystanders++;
+    if (isHeld && isTest && note.value) note.save({ held: [...note.value.held, event.message_id] });
+    else if (isOurs) others++;
     seen = [...seen, {
       isHeld, isOurs, userId,
       name: isHeld ? event.user_name : event.chatter_user_name,
@@ -351,6 +352,7 @@ export async function runTest({ say, ask, signal }, { clientId, noteFile, fetch 
   async function send(who, messages, title) {
     const isSecond = who !== 'streamer';
     const name = isSecond ? viewer?.name : twitch.user.login;
+    messages.forEach((text) => requested.add(simple(text)));
     for (;;) {
       if (!await until(() => link.isUp, RECONNECT_WAIT_MS)) throw new Error('The connection to Twitch did not come back.');
       const start = seen.length;
@@ -399,19 +401,19 @@ export async function runTest({ say, ask, signal }, { clientId, noteFile, fetch 
       const listed = await twitch.listTerms(); // read right before adding: a moderator may have added it meanwhile
       const existing = listed.find((term) => isSame(term.text, text));
       if (existing) return useExisting(text, existing.id);
-      const others = note.value?.terms ?? [];
+      const { terms } = note.value;
       const asked = { text, askedAt: twitch.clock, id: null };
-      note.save({ channel: twitch.user.id, held: note.value?.held ?? [], terms: [...others, asked] }); // on disk before Twitch is asked
+      note.save({ terms: [...terms, asked] }); // on disk before Twitch is asked
       const reply = await twitch.addTerm(text);
       const id = reply.body.data?.[0]?.id;
       if (reply.ok && id) {
         const isNew = !listed.some((term) => term.id === id); // Twitch answers an existing term if it finds them alike
-        note.save({ terms: isNew ? [...others, { ...asked, id }] : others });
+        note.save({ terms: isNew ? [...terms, { ...asked, id }] : terms });
         if (!isNew) return useExisting(text, id);
         ids.add(id);
         return true;
       }
-      if (reply.status < 500) note.save({ terms: others }); // a clear no: nothing was added
+      if (reply.status < 500) note.save({ terms }); // a clear no: nothing was added
       if (tries === TRIES || ![400, 409].includes(reply.status)) throw refused(`to block "${text}"`, reply);
       await pause(timing.retryMs); // Twitch documents 400 and 409 for "busy, please retry"
     }
@@ -446,7 +448,7 @@ export async function runTest({ say, ask, signal }, { clientId, noteFile, fetch 
       await pause(timing.takeEffectMs);
       const sent = await send('viewer', ['!rock', `they really rock ${facts.spellings.length + 1}`], `With the term written as "${term}":`);
       if (!sent) return;
-      const works = Boolean(sent[0].held && !sent[0].chat && !sent[1].held);
+      const works = Boolean(sent[0].held && !sent[0].chat && !sent[1].held && sent[1].chat);
       facts.spellings = [...facts.spellings, { term, works }];
       if (works) return;
     }
@@ -474,6 +476,7 @@ export async function runTest({ say, ask, signal }, { clientId, noteFile, fetch 
     before = await twitch.listTerms();
     link = listen(twitch, WebSocket, timing.reconnectMs, onEvent);
     viewer = await findViewer();
+    note.save({ channel: twitch.user.id, terms: [], held: [] });
     const isRockOurs = await addTerm('!rock');
     await addTerm('!paper');
     await addTerm('!scissors');
@@ -499,7 +502,7 @@ export async function runTest({ say, ask, signal }, { clientId, noteFile, fetch 
     facts.roles.moderator = await tryRole('mod', MODERATOR_BADGES, '!paper');
     if (facts.sentence?.held?.isOurs) await trySpellings(isRockOurs);
 
-    for (const id of note.value?.held ?? []) await twitch.deny(id);
+    for (const id of note.value.held) await twitch.deny(id);
     if (facts.notice) facts.laterNotice = (await ask('\nI cleared the held messages without publishing them. Did the second account see anything new? Type it (Enter for nothing): ')).trim();
   }
 
@@ -515,7 +518,7 @@ export async function runTest({ say, ask, signal }, { clientId, noteFile, fetch 
       } catch (error) {
         if (tries < TRIES) { await delay(timing.retryMs); continue; }
         facts.cleanUp = 'NOT DONE. Words are still blocked.';
-        say(`\nThe clean-up did not work: ${error.message}\nMay still be in your blocked terms: ${added.join(', ')}\nStart this test again and it removes them first. Or do it by hand: Creator Dashboard, Settings, Moderation, Blocked terms and phrases.`);
+        say(`\nThe clean-up did not work: ${error.message}\nMay still be in your blocked terms: ${added.join(', ') || 'none of them'}\nStart this test again and it removes them first. Or do it by hand: Creator Dashboard, Settings, Moderation, Blocked terms and phrases.`);
         break;
       }
     }
@@ -523,7 +526,7 @@ export async function runTest({ say, ask, signal }, { clientId, noteFile, fetch 
     if (twitch.isSignedIn) {
       await twitch.signOut().catch(() => say('Twitch did not confirm that the sign-in of this test was cancelled. It is not saved anywhere and runs out by itself.'));
     }
-    if (bystanders) say(`\n${bystanders} message${bystanders > 1 ? 's' : ''} from other people had one of the test's words and ${bystanders > 1 ? 'are' : 'is'} waiting in your AutoMod queue. You decide there.`);
+    if (others) say(`\n${others} other message${others > 1 ? 's' : ''} had one of the test's words and ${others > 1 ? 'are' : 'is'} waiting in your AutoMod queue. You decide there.`);
     if (openRoles.size) say(`\nStill to do, with your streaming account: ${[...openRoles].join(', ')}`);
   }
 

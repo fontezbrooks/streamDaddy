@@ -305,6 +305,35 @@ test("the result keeps the streamer's words but not the names", async () => {
   assert.match(line(result, '6'), /"Hey \(name\), \(name\) will review it"/);
 });
 
+test('a sentence that never arrived anywhere proves nothing about a plain "rock"', async () => {
+  fake.addTerm('tonight', { isPrivate: true });
+  const first = await start({ answers: [[/Still waiting/, 'x']] }).done;
+  assert.match(line(first.result, '4'), /NOT TRIED/);
+
+  fake.terms = [];
+  fake.addTerm('they', { isPrivate: true }); // swallows the sentence of the other spellings
+  fake.ignoresPunctuation = (term) => !term.startsWith('*');
+  const second = await start({ answers: [[/Still waiting/, 'x']] }).done;
+  assert.match(line(second.result, '4'), /FAIL/);
+});
+
+test('with all three words already on the list the held test messages are still cleared', async () => {
+  for (const word of ['!rock', '!paper', '!scissors']) fake.addTerm(word);
+  const before = fake.terms;
+  assert.equal((await start().done).ok, true);
+  assert.deepEqual(fake.terms, before);
+  assert.equal(fake.held.size, 7);
+  assertNothingLeft();
+});
+
+test('a held message the test did not ask for is not cleared, also when a test account sent it', async () => {
+  fake.addTerm('spoiler');
+  const run = start({ answers: [[/Can you see/, () => { fake.type('a spoiler', VIEWER); fake.type('I say !paper', VIEWER); return 'n'; }]] });
+  await run.done;
+  assert.equal([...fake.held.values()].filter((state) => state === 'held').length, 2);
+  assert.match(run.output.join('\n'), /1 other message/);
+});
+
 test('leftovers on another channel are never touched from this one', async () => {
   writeFileSync(noteFile, JSON.stringify({ channel: '9', terms: [{ text: '!rock', askedAt: 1, id: 'x' }], held: [] }));
   const { ok } = await start().done;
@@ -329,7 +358,7 @@ test("another viewer's message caught by the test's words is left for the stream
   const { ok } = await run.done;
   assert.equal(ok, true);
   assert.equal([...fake.held.values()].filter((state) => state === 'held').length, 1);
-  assert.match(run.output.join('\n'), /1 message from other people/);
+  assert.match(run.output.join('\n'), /1 other message/);
 });
 
 test('Ctrl+C in a real process cleans up, and the saved sign-in of the app is not touched', async () => {
