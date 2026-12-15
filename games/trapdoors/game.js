@@ -1,5 +1,8 @@
 import { randomInt } from 'node:crypto';
 import { createRng, shuffle } from '../../shared/rng.js';
+import { sanitizeName, isChatMessage, settingsChecker, whole, refuse, OK, MAX_TEXT_LENGTH, MAX_ID_LENGTH } from '../../shared/rules.js';
+
+export { sanitizeName };
 
 export const MIN_ROUND_MS = 60_000;
 /** The default longest round. The dashboard's round length setting replaces it. */
@@ -14,26 +17,12 @@ const BASE_ROUND_MS = 30_000;
 const PER_PLAYER_MS = 3_000;
 const BEAT_MS = 3_500;
 const MIN_PLAYERS = 2;
-const MAX_NAME_LENGTH = 24;
-const MAX_TEXT_LENGTH = 200;
-const MAX_ID_LENGTH = 80;
 const JOIN_COMMAND = /^!join(\s|$)/i;
-const INVISIBLE_CHARS = /[\p{Cc}\p{Cf}]/gu;
 
 /**
- * @typedef {{platform: string, userId: string, displayName: string, text: string}} ChatMessage
+ * @typedef {import('../../shared/rules.js').ChatMessage} ChatMessage
  * @typedef {{at: number, type: 'drop' | 'wobble', playerId: string}} RoundEvent
  */
-
-/**
- * Chat names are untrusted: strip control/format characters, trim, limit length.
- * @param {unknown} raw
- * @returns {string}
- */
-export function sanitizeName(raw) {
-  const clean = String(raw ?? '').replace(INVISIBLE_CHARS, '').trim();
-  return [...clean].slice(0, MAX_NAME_LENGTH).join('').trim() || 'anon';
-}
 
 /**
  * Decide the whole "Trapdoors" round up front: a shuffled drop order, spread
@@ -71,20 +60,6 @@ export function planRound(playerIds, rng, maxMs = MAX_ROUND_MS) {
   return { durationMs, winnerId, events };
 }
 
-/**
- * @param {unknown} message
- * @returns {message is ChatMessage}
- */
-function isChatMessage(message) {
-  if (!message || typeof message !== 'object') return false;
-  const { platform, userId, text } = /** @type {Record<string, unknown>} */ (message);
-  return typeof platform === 'string' && platform !== '' && typeof userId === 'string' && userId !== '' && typeof text === 'string';
-}
-
-const refuse = (error) => ({ ok: false, error });
-const OK = Object.freeze({ ok: true });
-
-const whole = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
 const SETTING_ERRORS = {
   joinSeconds: (value) => (whole(value, 5, 600) ? null : 'The join countdown must be a whole number of seconds from 5 to 600.'),
   roundSeconds: (value) => (whole(value, 10, 3600) ? null : 'The round length must be a whole number of seconds from 10 to 3600.'),
@@ -97,15 +72,7 @@ const SETTING_ERRORS = {
  * @param {unknown} input some or all of the settings
  * @returns {{ok: true, settings: Partial<Settings>} | {ok: false, error: string}}
  */
-export function checkSettings(input) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return refuse('Settings must be given as named values.');
-  for (const [name, value] of Object.entries(input)) {
-    if (!Object.hasOwn(SETTING_ERRORS, name)) return refuse(`There is no setting called "${name.slice(0, 40)}".`);
-    const error = SETTING_ERRORS[name](value);
-    if (error) return refuse(error);
-  }
-  return { ok: true, settings: { ...input } };
-}
+export const checkSettings = settingsChecker(SETTING_ERRORS);
 
 /**
  * The game: a join countdown, one self-playing round, one winner. Holds no

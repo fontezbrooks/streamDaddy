@@ -28,6 +28,32 @@ test('simulator can say anything as a named chatter', () => {
   assert.deepEqual(seen, [{ platform: 'sim', userId: '<b>mallory</b>', displayName: '<b>Mallory</b>', text: 'hello' }]);
 });
 
+test('simulator chatters can be put on a side, and the ones it made can cast fake votes', () => {
+  const sim = createSimulator();
+  const seen = [];
+  sim.start((m) => seen.push(m));
+  sim.join(3, 'twitch');
+  sim.join(2, 'youtube');
+  sim.say('Zed', '!rock', 'youtube');
+  assert.deepEqual(seen.map((m) => m.side), ['twitch', 'twitch', 'twitch', 'youtube', 'youtube', 'youtube']);
+  assert.ok(seen.every((m) => m.platform === 'sim'));
+  const joined = seen.splice(0);
+  sim.vote();
+  assert.deepEqual(seen.map(({ userId, side }) => [userId, side]), joined.slice(0, 5).map(({ userId, side }) => [userId, side]), 'each chatter it made votes once, on its side');
+  assert.ok(seen.every((m) => /^!(rock|paper|scissors)$/.test(m.text)));
+});
+
+test('simulator remembers only the newest fake chatters', () => {
+  const sim = createSimulator();
+  const seen = [];
+  sim.start((m) => seen.push(m));
+  for (let i = 0; i < 5; i++) sim.join(50, 'twitch');
+  seen.length = 0;
+  sim.vote();
+  assert.equal(seen.length, 100);
+  assert.equal(seen.at(-1).userId, 'fake-249');
+});
+
 // --- Twitch: frames below follow the examples in the EventSub WebSocket and chat docs ---
 
 const twitchChatFrame = {
