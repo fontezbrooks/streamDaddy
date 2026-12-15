@@ -5,7 +5,7 @@ import { readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createGame, checkSettings, MIN_ROUND_MS, WINNER_PAUSE_MS } from '../games/trapdoors/game.js';
-import { createRps, checkSettings as checkRpsSettings, SIDES, MAX_REPLAYS, REPLAY_VOTE_MS } from '../games/rock-paper-scissors/rps.js';
+import { createRps, checkSettings as checkRpsSettings, SIDES, MAX_REPLAYS, REPLAY_VOTE_MS, maxRounds } from '../games/rock-paper-scissors/rps.js';
 import { createSimulator } from './adapters/simulator.js';
 import { createTwitchAdapter } from './adapters/twitch.js';
 import { createYouTubeAdapter, quotaHours, unitsFor, UNITS_PER_READ, DAILY_QUOTA_UNITS } from './adapters/youtube.js';
@@ -144,14 +144,23 @@ function youtubeWarning(settings, chats) {
 function rpsQuota(settings, quota) {
   if (!quota) return { youtubeNote: null, youtubeWarning: null };
   const round = (voteSeconds) => unitsFor(voteSeconds + settings.graceSeconds, quota.pollMs) + UNITS_PER_READ;
-  const usual = unitsFor(settings.joinSeconds, quota.pollMs) + round(settings.voteSeconds);
-  const most = usual + MAX_REPLAYS * round(REPLAY_VOTE_MS / 1000);
+  const points = settings.pointsToWin;
+  const rounds = (number) => unitsFor(settings.joinSeconds, quota.pollMs) + number * round(settings.voteSeconds);
+  // Without draws: from the fewest rounds that win it to all of them. At one point to win these are the same.
+  const least = rounds(points);
+  const usual = rounds(maxRounds(points));
+  // The longest match: every round, each with every draw replay. Not in it: a round played again because nobody at all
+  // voted, or because a chat dropped. Those are rare, and two in a row end the match.
+  const most = usual + maxRounds(points) * MAX_REPLAYS * round(REPLAY_VOTE_MS / 1000);
   const left = Math.max(0, DAILY_QUOTA_UNITS - quota.used);
   const matches = Math.floor(left / usual);
   const count = (number) => number.toLocaleString('en-US');
   return {
     youtubeNote: `YouTube chat: this app has used about ${count(quota.used)} of YouTube's ${count(DAILY_QUOTA_UNITS)} free units today. `
-      + `A match of one round uses about ${count(usual)}, or ${count(most)} with two draw replays. That is enough for about ${count(matches)} more ${matches === 1 ? 'match' : 'matches'} today.`,
+      + (points === 1
+        ? `A match of one round uses about ${count(usual)}, or ${count(most)} with two draw replays. `
+        : `A match to ${points} points uses about ${count(least)} to ${count(usual)}, or up to ${count(most)} when every round is drawn twice first. `)
+      + `That is enough for about ${count(matches)} more ${matches === 1 ? 'match' : 'matches'} today.`,
     youtubeWarning: left >= most ? null
       : `YouTube's free daily allowance is nearly used up: about ${count(left)} units are left by this app's count, and a match can use ${count(most)}. `
         + 'If it runs out during a match, YouTube chat drops out. It resets at midnight Pacific time.',

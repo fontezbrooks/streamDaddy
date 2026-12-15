@@ -320,7 +320,7 @@ test('Trapdoors is the game until the Game setting says otherwise, and the strea
   assert.equal((await send('settings', { game: 'rps', voteSeconds: 15 })).status, 200);
   const rps = await state();
   assert.equal(rps.game, 'rps');
-  assert.deepEqual(rps.settings, { joinSeconds: 30, voteSeconds: 15, graceSeconds: 8, auto: false });
+  assert.deepEqual(rps.settings, { joinSeconds: 30, voteSeconds: 15, graceSeconds: 8, pointsToWin: 1, auto: false });
   assert.equal((await send('settings', { maxPlayers: 10 })).status, 409, 'Trapdoors settings belong to Trapdoors');
 
   await send('open');
@@ -740,6 +740,18 @@ test('the quota warning: the dashboard is told what a match costs, and warned be
   await fresh.send('settings', { joinSeconds: 60, voteSeconds: 60, graceSeconds: 30 });
   assert.match((await fresh.state()).youtubeNote, /one round uses about 155, or 245 with two draw replays/);
 
+  // Best of three, back at the default times: a 30-unit join, then 35 units a round and 25 for each draw replay.
+  await fresh.send('settings', { joinSeconds: 30, voteSeconds: 20, graceSeconds: 8, pointsToWin: 2 });
+  assert.match((await fresh.state()).youtubeNote, /A match to 2 points uses about 100 to 135, or up to 285 when every round is drawn twice first\. That is enough for about 74 more matches today\./);
+  await fresh.send('settings', { pointsToWin: 3 });
+  assert.match((await fresh.state()).youtubeNote, /A match to 3 points uses about 135 to 205, or up to 455 /);
+
+  const longer = await snapshotWith(9_800);
+  await longer.send('settings', { game: 'rps' });
+  assert.equal((await longer.state()).youtubeWarning, null, 'enough for the longest match to one point');
+  await longer.send('settings', { pointsToWin: 2 });
+  assert.match((await longer.state()).youtubeWarning, /about 199 units are left by this app's count, and a match can use 285/);
+
   const late = await snapshotWith(9_900);
   await late.send('settings', { game: 'rps' });
   const warned = await late.state();
@@ -761,7 +773,7 @@ test('the game and both games\' settings are kept across a restart, in the same 
   await until(() => JSON.parse(readFileSync(settingsFile, 'utf8')).game === 'rps', 'the game saved');
   assert.deepEqual(JSON.parse(readFileSync(settingsFile, 'utf8')), {
     joinSeconds: 60, roundSeconds: 300, maxPlayers: 20, auto: false,
-    game: 'rps', rps: { joinSeconds: 30, voteSeconds: 20, graceSeconds: 3, auto: false },
+    game: 'rps', rps: { joinSeconds: 30, voteSeconds: 20, graceSeconds: 3, pointsToWin: 1, auto: false },
   });
   const second = await appWith(t, { settingsFile });
   assert.equal((await second.state()).game, 'rps');
