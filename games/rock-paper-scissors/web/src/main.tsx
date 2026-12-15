@@ -5,8 +5,8 @@
 // React writes them as plain text.
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { OtherGameCard } from '../../../../shared/ui/ChooseGame';
-import { ObsCard, RealChats, SettingsCard, TestingCard } from '../../../../shared/ui/cards';
-import { Button, Card, Check, ErrorLine, Field, Hint, Page, Row, Select, StatusLine } from '../../../../shared/ui/components';
+import { AutoSwitch, ObsCard, RealChats, SettingsCard, TestingCard } from '../../../../shared/ui/cards';
+import { Button, Card, ErrorLine, Field, Hint, Page, Row, Select, StatusLine } from '../../../../shared/ui/components';
 import { Connections } from '../../../../shared/ui/Connections';
 import { post, useAction } from '../../../../shared/ui/control';
 import { GAMES } from '../../../../shared/ui/games';
@@ -30,6 +30,8 @@ const VERSUS = [
   ['streamer', 'One chat against you (to test with fake chatters)'],
 ] as const;
 const chatsOf = (match: Match): Side[] => match.sides.filter((side) => side !== STREAMER);
+/** The vote needs a player in every chat of the match. */
+const canStart = (match: Match): boolean => chatsOf(match).every((side) => match.joined[side] > 0);
 const votesText = (votes: Record<Hand, number>): string => HANDS.map((hand) => `${hand} ${votes[hand]}`).join(', ');
 
 function resultLines({ hands, split, tied, outcome, house, clutch }: Result, sides: Side[], names: Names): string[] {
@@ -60,11 +62,11 @@ function matchLines(match: Match, left: string): string[] {
     case 'idle':
       return [match.notice ?? 'No match.', 'Press Open match when you are ready.'];
     case 'joining': {
-      const ready = chats.every((side) => match.joined[side] > 0);
+      const ready = canStart(match);
       const needed = isAgainstStreamer ? 'in the chat' : 'on each side';
       return [
         `${isAgainstStreamer ? `This match is ${names[chats[0]]} against you. ` : ''}Joining is open. Viewers type !join in chat.`,
-        ready ? `The vote opens in ${left}.` : `Waiting for at least one player ${needed}. The countdown restarts in ${left}.`,
+        ready ? `The vote opens in ${left}.` : `Waiting for at least one player ${needed}: ${left}. The countdown restarts a few times, then joining closes.`,
         ...chats.map((side) => `${names[side]}: ${match.joined[side]} joined${match.newest[side].length ? `. Newest: ${match.newest[side].join(', ')}` : ''}.`),
       ];
     }
@@ -84,7 +86,7 @@ function matchLines(match: Match, left: string): string[] {
         ...(match.result ? resultLines(match.result, match.sides, names) : []),
         match.winner ? `Match over. ${names[match.winner]} wins.${score ? ` ${overDetail(match)}.` : ''}` : `Match over. ${overDetail(match)}, so nobody wins.`,
         ...[streakText(match)].filter((line) => line !== null).map((line) => `${line}.`),
-        ...(match.endsAt === null ? [] : [`Joining reopens in ${left}.`]),
+        ...(match.endsAt === null ? [] : [`Next match in ${left}.`]),
       ];
   }
 }
@@ -150,15 +152,14 @@ function MatchCard({ match, now }: { match: Match; now: number }) {
       </div>
       <Row>
         <Button kind="primary" disabled={phase !== 'idle' && phase !== 'finished'} onClick={() => void act('open', { versus })}>{phase === 'finished' ? 'Rematch' : 'Open match'}</Button>
-        <Button disabled={phase !== 'joining'} onClick={() => void act('start')}>Start now</Button>
+        <Button disabled={phase !== 'joining' || !canStart(match)} onClick={() => void act('start')}>Start now</Button>
         <Button kind="danger" disabled={phase === 'idle'} onClick={() => void act('end')}>End match</Button>
       </Row>
-      {/* Shows what the server has, so it goes off by itself when End match switches it off. */}
-      <Check label="Auto rematch: after a match, open the next one by itself" checked={match.settings.auto} onChange={(event) => void act('settings', { auto: event.target.checked })} />
+      <AutoSwitch label="Auto rematch: after a match, open the next one by itself" isOn={match.settings.auto} act={act} />
       <ErrorLine>{error}</ErrorLine>
       <RealChats state={match} word="match" />
       <Row><Select label="Kind of match" options={VERSUS} value={versus} onChange={(event) => setVersus(event.target.value)} /></Row>
-      <Hint>With one chat connected when the match opens, that chat plays against you. With both, or none, the two chats play each other. The kind is fixed for the whole match.</Hint>
+      <Hint>With one chat connected when the match opens, that chat plays against you. With both, or none, the two chats play each other. The kind is fixed for the whole match. End match stops the match and switches auto off.</Hint>
     </Card>
   );
 }

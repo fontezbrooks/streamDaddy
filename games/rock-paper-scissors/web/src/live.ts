@@ -44,6 +44,8 @@ export interface Match extends PublicState {
   graceMs: number;
   result: Result | null;
   winner: Side | null;
+  /** The last side that won a match. A match nobody won, or that was ended early, does not change it. */
+  lastWinner: Side | null;
   /** Points so far. A point is added with its reveal. */
   score: PerSide<number>;
   /** The round being played, from 1. A replay is the same round. */

@@ -107,12 +107,16 @@ function renderOverlay(state) {
 
 const render = { full: renderFull, overlay: renderOverlay }[view];
 let shownGame = null;
+let bootId = null;
 
 function show(state) {
   // The Game setting changed. /full and /overlay are answered with the selected game's page, so load it.
   // Only on a change: if the other game's pages are not built, this page is served again and stays blank.
   if (shownGame && state.game !== shownGame) return location.reload();
   shownGame = state.game;
+  // The server was restarted and may have new pages. Every other page reloads then too.
+  if (bootId && state.bootId !== bootId) return location.reload();
+  bootId = state.bootId;
   // The Game setting picked another game: these pages show nothing of it.
   const otherGame = state.game !== 'trapdoors';
   document.body.hidden = otherGame;

@@ -117,6 +117,15 @@ export function streakText({ phase, streak }) {
 }
 
 /**
+ * On the full view while no match is on, under "Next match soon". The words are Trapdoors'.
+ * @param {{lastWinner: string | null}} match
+ * @returns {string}
+ */
+export function lastWinnerText({ lastWinner }) {
+  return lastWinner ? `Last winner: ${NAMES[lastWinner]}` : 'Waiting for the streamer';
+}
+
+/**
  * The line under "X wins" or "No winner": the score, or with one point to win, why.
  * @param {Scored} match
  * @returns {string}

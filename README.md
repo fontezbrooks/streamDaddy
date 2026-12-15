@@ -36,7 +36,7 @@ The server must be running on the same computer as OBS.
 
 1. In OBS, add a source: **Browser**.
 2. For a main scene: URL `http://127.0.0.1:4747/full`, width 1920, height 1080.
-3. For a Just Chatting scene: URL `http://127.0.0.1:4747/overlay`, width 400, height 300. Its background is transparent; leave OBS's default custom CSS in place. It shows nothing between rounds.
+3. For a Just Chatting scene: URL `http://127.0.0.1:4747/overlay`, width 400, height 300. Its background is transparent; leave OBS's default custom CSS in place. It shows nothing between rounds. The full view then says that the next round or match is coming, and who won last.
 4. Keep the dashboard in your own browser, not in OBS and not on stream.
 
 Both games use these two sources: they show whichever game is selected, so nothing in OBS changes. They reconnect by themselves if the server restarts. A restart forgets the round in progress.
@@ -118,7 +118,7 @@ YOUTUBE_API_KEY=your-key
 
 The stream must be public, with live chat on. Members-only and private chats cannot be read with an API key.
 
-**The daily allowance.** Google gives each project 10,000 units a day. The game is connected to YouTube chat only while messages count, and each connection of about 10 seconds costs 5 units. A one-minute join window costs about 30. A rock paper scissors match of one round costs about 35, or 65 with two draw replays, so about 285 matches a day; a best of three 55 to 75. The game counts what it uses (YouTube does not tell) and the page warns before it runs out. Then YouTube viewers cannot play until midnight Pacific time; Twitch is not affected. The figures are arithmetic and have not been measured on a real stream.
+**The daily allowance.** Google gives each project 10,000 units a day. The game is connected to YouTube chat only while messages count, and each connection of about 10 seconds costs 5 units. A Trapdoors round costs about 30 with the one-minute join countdown, so about 333 rounds a day, or 150 when the countdown runs 5 times because too few players join. A rock paper scissors match of one round costs about 35, so about 285 matches a day, or 125 with two draw replays and 5 countdowns; a best of three 55 to 75, or up to 225. The game counts what it uses (YouTube does not tell). Both dashboards show the count, what a round or match uses and how many more that leaves today, and warn before it runs out. Then YouTube viewers cannot play until midnight Pacific time; Twitch is not affected. The figures are arithmetic and have not been measured on a real stream.
 
 If YouTube refuses to push its chat, the game reads it every few seconds instead, by itself, and the page says so. That costs about twice as much.
 
@@ -136,7 +136,8 @@ Kick delivers chat only to a public internet address, and this server listens on
 - The 5 is fixed in the code (`MAX_EMPTY_COUNTDOWNS` in `games/trapdoors/game.js`); it is not a dashboard setting.
 - A round lasts 30 seconds plus 3 seconds per player, never less than 1 minute and never more than the longest round set on the dashboard (5 minutes unless changed). With that default: 2 players take 1 minute, 10 take 1 minute, 50 take 3 minutes, 90 or more take 5 minutes. There is always a winner by the end.
 - The overlay and the full view show the join countdown, then the round's time left. They count from the server's time, so a page that loads or reconnects midway, or a computer with a wrong clock, still shows the right time.
-- **End round** stops the countdown or the round and clears the screen, with no winner. It also switches auto off.
+- Nothing opens by itself unless you tick **Auto rounds**, under the buttons.
+- **End round** stops everything, also a round that auto is about to open, with no winner, and clears the screen. It also switches auto off. **Open round** works again at once.
 - Every player has the same chance. The server shuffles the players with a seeded random source when the round starts; the shuffle is the drop order and the last name is the winner. The pages only ever receive what has already happened.
 
 | Setting | Default | Allowed | Applies |
@@ -144,7 +145,7 @@ Kick delivers chat only to a public internet address, and this server listens on
 | Join countdown | 60 seconds | 5 to 600 | From the next countdown. |
 | Longest round | 300 seconds | 10 to 3600 | From the next round. |
 | Player limit | 50 | 0 (no limit), or 2 to 1000 | At once. |
-| Auto | off | on or off | At once. A winner stays up for 10 seconds, then joining reopens, until **End round**. |
+| Auto rounds | off, at every start | on or off | At once. A winner stays up for 10 seconds, then joining reopens, until **End round**. |
 
 ## Rock paper scissors
 
@@ -172,7 +173,7 @@ YouTube votes count by the time they were typed, compared with this computer's c
 
 ## Settings files
 
-Settings from the dashboards (all but **Auto rematch**) and the YouTube stream are kept in `.streamdaddy-settings.json`, and the count of YouTube units in `.streamdaddy-youtube-quota.json`, both in the top folder and git-ignored. Delete the first to go back to the defaults.
+Settings from the dashboards (all but **Auto rounds** and **Auto rematch**, which are off at every start) and the YouTube stream are kept in `.streamdaddy-settings.json`, and the count of YouTube units in `.streamdaddy-youtube-quota.json`, both in the top folder and git-ignored. Delete the first to go back to the defaults.
 
 These go in a `.env` file in the top folder (copy `.env.example`). All are optional:
 
@@ -193,10 +194,10 @@ These go in a `.env` file in the top folder (copy `.env.example`). All are optio
 
 ## What has not been run live
 
-The games, the pages and both chats have been played in a real browser with fake chatters and with local stand-ins for Twitch and YouTube. What nobody has seen yet:
+On 15 December 2026 a rock paper scissors match was played with the real Twitch and YouTube chats at once, and the votes counted. On the real Twitch, one `!join` in Trapdoors has worked too. Everything else has been played in a real browser with fake chatters and with local stand-ins for Twitch and YouTube. What nobody has seen or measured yet:
 
-- **YouTube chat on a real stream.** Everything about it is built from Google's documentation: the links, pushed messages, how long a connection lasts, an ended stream, the unit figures.
-- **Real viewers voting in rock paper scissors**, on either site. On the real Twitch, one sign-in and one `!join` in Trapdoors have worked.
+- **The rest of YouTube chat on a real stream:** how long a connection lasts, what happens when the stream ends, and the unit figures. These are built from Google's documentation.
+- **A whole Trapdoors round with real viewers**, and YouTube viewers in Trapdoors.
 - **OBS itself.** The pages have only been opened in a desktop browser.
 - **A real crowd**, and Windows or Linux.
 
