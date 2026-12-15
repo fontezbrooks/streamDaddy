@@ -1,0 +1,13 @@
+/* One player: the name and the platform it came from. On the dashboards and on Trapdoors' full view. */
+.tag { font-size: max(11px, 0.6em); font-weight: 700; padding: 0.15em 0.45em; border-radius: 0.4em; background: #0006; color: var(--muted); }
+.tag.twitch { color: var(--twitch-soft); }
+.tag.youtube { color: var(--youtube-soft); }
+.tile {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5em;
+  padding: 0.55em 0.75em; border-radius: 0.6em;
+  background: var(--plank); border: 2px solid var(--plank-edge);
+  font-weight: 700; min-width: 0;
+}
+.tile .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile.out { opacity: 0.28; text-decoration: line-through; border-style: dashed; background: transparent; }
+.tile.winner { border-color: var(--gold); background: var(--gold-deep); color: var(--gold); }

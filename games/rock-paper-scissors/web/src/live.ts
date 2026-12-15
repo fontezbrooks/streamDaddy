@@ -1,6 +1,6 @@
-// What every rock paper scissors page shares: the shape of the public state and the live connection.
-// The public event stream needs no token and never carries the split before the reveal.
-import { useEffect, useRef, useState } from 'react';
+// The shape of the public state while rock paper scissors is selected. The public event stream needs no token and
+// never carries the split before the reveal.
+import type { PublicState } from '../../../../shared/ui/live';
 
 /** A chat that can be a side. */
 export type Chat = 'twitch' | 'youtube';
@@ -31,7 +31,7 @@ export interface Settings {
   auto: boolean;
 }
 
-export interface Match {
+export interface Match extends PublicState {
   game: 'rps';
   phase: 'idle' | 'joining' | 'vote' | 'lock' | 'reveal' | 'finished';
   /** The two sides, left then right: the two chats, or one chat and the streamer. Fixed when the match opens. */
@@ -56,69 +56,11 @@ export interface Match {
   settings: Settings;
   /** Why the match closed. During a vote: why the round is being played again (a chat dropped with no votes in). */
   notice: string | null;
-  chats: { platform: string; status: string; detail?: string }[];
-  /** What a match costs of YouTube's daily quota, by the server's count. Null when YouTube is not set up. */
-  youtubeNote: string | null;
-  /** Set when the next match could use up what is left of the quota. */
-  youtubeWarning: string | null;
 }
 
-/** What the server sends to every page. `now` is the server's clock; `bootId` changes when it restarts. */
-export type ServerState = (Match | { game: 'trapdoors' }) & { bootId: string; now: number };
+/** What the server sends to every page. */
+export type ServerState = Match | (PublicState & { game: 'trapdoors' });
 
 export const CHATS: Chat[] = ['twitch', 'youtube'];
 export const STREAMER = 'streamer';
 export const HANDS: Hand[] = ['rock', 'paper', 'scissors'];
-const CLOCK_MS = 250;
-const RECONNECT_MS = 2000;
-
-interface Live {
-  state: ServerState | null;
-  isLive: boolean;
-  /** The server's time now: its last time stamp plus the time this page has measured since. */
-  now: number;
-}
-
-/** The public event stream, redrawn four times a second so countdowns run from the server's clock. */
-export function useLive(): Live {
-  const [state, setState] = useState<ServerState | null>(null);
-  const [isLive, setIsLive] = useState(false);
-  const [, setBeat] = useState(0);
-  const receivedAt = useRef(0);
-  const bootId = useRef<string | null>(null);
-
-  useEffect(() => {
-    let source: EventSource;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    const connect = () => {
-      source = new EventSource('/events');
-      source.onmessage = (message: MessageEvent<string>) => {
-        const next = JSON.parse(message.data) as ServerState;
-        // A restarted server has a new control token and perhaps new pages, so the page must reload.
-        if (bootId.current && next.bootId !== bootId.current) return location.reload();
-        bootId.current = next.bootId;
-        receivedAt.current = performance.now();
-        setIsLive(true);
-        setState(next);
-      };
-      source.onerror = () => {
-        setIsLive(false);
-        // EventSource retries by itself unless the browser gave up on it. Then connect again, as Trapdoors'
-        // pages do. Not a reload: with the server down, a reload would leave an error page in OBS.
-        if (source.readyState !== EventSource.CLOSED) return;
-        source.close();
-        retry = setTimeout(connect, RECONNECT_MS);
-      };
-    };
-    connect();
-    // A wrong clock on this computer does not matter: only the time since the last message is measured here.
-    const beat = setInterval(() => setBeat((count) => count + 1), CLOCK_MS);
-    return () => {
-      source.close();
-      clearTimeout(retry);
-      clearInterval(beat);
-    };
-  }, []);
-
-  return { state, isLive, now: state ? state.now + (performance.now() - receivedAt.current) : 0 };
-}

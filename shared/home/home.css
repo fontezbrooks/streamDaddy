@@ -1,0 +1,6 @@
+/* The drawings on the two game cards: pieces of the games themselves. */
+.home-players { display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--space-2); font-size: var(--text-small); }
+.home-hands { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); }
+.home-hands > span { flex: 0 1 42%; }
+.home-twitch { --rps-side: var(--twitch); }
+.home-youtube { --rps-side: var(--youtube); }

@@ -21,6 +21,8 @@ const ERRORS = {
   ended: [403, 'liveChatEnded', 'The specified live chat is no longer live.'],
   down: [503, 'backendError', 'Backend Error'],
 };
+/** In these modes the stream is over. Asking for the video is still answered. */
+const HAS_ENDED = ['ended', 'offline'];
 const REFUSED = [403, 'forbidden', 'Streaming requests are not supported in the target environment.'];
 const BAD_TOKEN = [400, 'pageTokenInvalid', 'The page token is not valid.'];
 /** A request with no page token gets only this many of the newest messages. */
@@ -84,6 +86,8 @@ export async function startFakeYouTube({ openMs = 10_000, pollingIntervalMillis 
         else if (mode === 'refused' || ERRORS[mode]) close(stream);
       }
     },
+    /** What videos.list knows of a video: a `video` resource, or null for none. Every other video id is a live stream with a chat. */
+    videos: new Map(),
     /** Every request, in order: { path, params }. */
     requests: [],
     /** The chat reads among them: connections opened, and old-style reads. */
@@ -116,7 +120,12 @@ export async function startFakeYouTube({ openMs = 10_000, pollingIntervalMillis 
   };
 
   const routes = {
-    '/youtube/v3/videos': () => [200, { items: [{ liveStreamingDetails: { activeLiveChatId: LIVE_CHAT_ID } }] }],
+    '/youtube/v3/videos': ({ id }) => {
+      // Google's docs: the chat id is gone once the stream has ended, and the end time is there.
+      const live = { liveStreamingDetails: HAS_ENDED.includes(mode) ? { actualEndTime: new Date().toISOString() } : { activeLiveChatId: LIVE_CHAT_ID } };
+      const video = fake.videos.has(id) ? fake.videos.get(id) : live;
+      return [200, { items: video ? [video] : [] }];
+    },
     '/youtube/v3/liveChat/messages': ({ pageToken }) => [200, { ...pageFrom(firstOf(pageToken)), pollingIntervalMillis }],
     // Buttons for a person trying the fake by hand.
     '/fake/chat': ({ name = 'Viewer1', text = '!join' }) => { fake.say(name, text); return [200, { done: `${name} typed ${text}` }]; },
@@ -137,7 +146,8 @@ export async function startFakeYouTube({ openMs = 10_000, pollingIntervalMillis 
     if (isApi && mode === 'stalled') return;
     const isBadToken = fake.isForgetful && params.pageToken !== undefined;
     if (isBadToken) fake.isForgetful = false;
-    const failure = isApi && (ERRORS[mode] ?? (isStream && mode === 'refused' ? REFUSED : isBadToken ? BAD_TOKEN : null));
+    const isVideo = url.pathname === '/youtube/v3/videos';
+    const failure = isApi && ((isVideo && HAS_ENDED.includes(mode) ? null : ERRORS[mode]) ?? (isStream && mode === 'refused' ? REFUSED : isBadToken ? BAD_TOKEN : null));
     if (isStream && !failure) return openStream(res, params.pageToken);
     const route = routes[url.pathname];
     const [status, body] = failure ? [failure[0], errorBody(failure)] : route ? route(params) : [404, errorBody([404, 'notFound', 'not found'])];
@@ -175,19 +185,21 @@ if (import.meta.main) {
   const { mkdtempSync, writeFileSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
+  const { prepare } = await import('../prepare.js');
   const { createApp } = await import('../server.js');
   const { createYouTubeAdapter, quotaDay } = await import('../adapters/youtube.js');
+  prepare();
   const fake = await startFakeYouTube({ pollingIntervalMillis: 5_000 });
   // USED=9950 starts the day's count of quota units there, to see the warning.
   const quotaFile = join(mkdtempSync(join(tmpdir(), 'streamdaddy-fake-youtube-')), 'quota.json');
   if (process.env.USED) writeFileSync(quotaFile, JSON.stringify({ day: quotaDay(Date.now()), used: Number(process.env.USED) }));
-  const app = createApp({ adapters: [createYouTubeAdapter({ apiKey: 'fake-key', videoId: 'FAKEVIDEO' }, { apiUrl: fake.apiUrl, quotaFile })] });
+  const app = createApp({ adapters: [createYouTubeAdapter({ apiKey: 'fake-key' }, { apiUrl: fake.apiUrl, quotaFile })] });
   await app.listen(Number(process.env.PORT) || 4749);
   const say = (text) => `${fake.url}/fake/chat?name=Viewer1&text=${encodeURIComponent(text)}`;
   process.stdout.write([
     'streamDaddy is running against a FAKE YouTube. Nothing here talks to the real YouTube.',
-    `  Rock paper scissors: http://127.0.0.1:${app.port}/rps`,
-    `  Trapdoors:           http://127.0.0.1:${app.port}/dashboard`,
+    `  Open this:           http://127.0.0.1:${app.port}/`,
+    '  Choose a game, and under Your chats paste any YouTube link, such as https://youtu.be/FAKEVIDEO01',
     '  Then open one of these in a browser. Change name= and text= as you like:',
     `  A viewer joins:      ${say('!join')}`,
     `  A viewer votes:      ${say('!rock')}`,
