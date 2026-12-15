@@ -1,56 +1,37 @@
-// The rock paper scissors dashboard: bare, text only. The overlay and the full view come later.
-// Everything shown comes from the public event stream, so this page cannot know the split before
-// the reveal. Names come from strangers; React writes them as plain text.
-import { StrictMode, useEffect, useRef, useState, type FormEvent } from 'react';
+// The rock paper scissors dashboard. Everything shown comes from the public event stream, so this page
+// cannot know the split before the reveal, with one exception: after Show the split is clicked it asks the
+// server for the split, a request that needs the control token. Names come from strangers; React writes
+// them as plain text.
+import { StrictMode, useEffect, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Stage } from './Stage';
+import { HANDS, SIDES, SIDE_NAMES, useLive, type Hand, type Match, type Result, type Side, type Split } from './live';
+import { clock } from './view.js';
 
-type Side = 'twitch' | 'youtube';
-type Hand = 'rock' | 'paper' | 'scissors';
-type PerSide<T> = Record<Side, T>;
-
-interface Result {
-  hands: PerSide<Hand | null>;
-  split: PerSide<Record<Hand, number>>;
-  tied: PerSide<boolean>;
-  outcome: Side | 'draw' | 'void';
-}
-
-interface Settings {
-  joinSeconds: number;
-  voteSeconds: number;
-  graceSeconds: number;
-  auto: boolean;
-}
-
-interface Match {
-  game: 'rps';
-  phase: 'idle' | 'joining' | 'vote' | 'lock' | 'reveal' | 'finished';
-  joined: PerSide<number>;
-  newest: PerSide<string[]>;
-  voters: PerSide<number>;
-  replay: number;
-  result: Result | null;
-  winner: Side | null;
-  endsAt: number | null;
-  settings: Settings;
-  notice: string | null;
-}
-
-/** What the server sends to every page. `now` is the server's clock; `bootId` changes when it restarts. */
-type ServerState = (Match | { game: 'trapdoors' }) & { bootId: string; now: number };
-
-const SIDES: Side[] = ['twitch', 'youtube'];
-const SIDE_NAMES: PerSide<string> = { twitch: 'Twitch chat', youtube: 'YouTube chat' };
 const WINS: Record<Hand, string> = { rock: 'Rock crushes scissors', paper: 'Paper covers rock', scissors: 'Scissors cut paper' };
-const CLOCK_MS = 250;
-const RELOAD_MS = 2000;
 const FAKES_PER_PRESS = 5;
+const SPLIT_MS = 1000;
 const token = document.querySelector<HTMLMetaElement>('meta[name="control-token"]')?.content ?? '';
 
-const clock = (ms: number): string => {
-  const seconds = Math.max(0, Math.ceil(ms / 1000));
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-};
+interface Answer<T> {
+  data: T | null;
+  error: string | null;
+}
+
+/** A control action. Only this page can send one: it carries the control token. */
+async function post<T>(action: string, body: object = {}): Promise<Answer<T>> {
+  try {
+    const response = await fetch(`/api/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Control-Token': token },
+      body: JSON.stringify(body),
+    });
+    const result = (await response.json()) as { success: boolean; data?: T | null; error: string | null };
+    return result.success ? { data: result.data ?? null, error: null } : { data: null, error: result.error ?? 'The server refused.' };
+  } catch {
+    return { data: null, error: 'Could not reach the server. Is it still running?' };
+  }
+}
 
 const perSide = (text: (side: Side) => string): string => SIDES.map(text).join(', ');
 
@@ -101,50 +82,36 @@ function matchLines(match: Match, left: string): string[] {
 }
 
 function App() {
-  const [state, setState] = useState<ServerState | null>(null);
-  const [live, setLive] = useState(false);
+  const { state, isLive, now } = useLive();
   const [error, setError] = useState('');
-  const [, setBeat] = useState(0);
-  const receivedAt = useRef(0);
-  const bootId = useRef<string | null>(null);
+  // Never saved: every load of the dashboard starts with the split hidden.
+  const [isSplitShown, setIsSplitShown] = useState(false);
+  const [split, setSplit] = useState<Split | null>(null);
+  const isAsking = isSplitShown && state?.game === 'rps';
 
   useEffect(() => {
-    const source = new EventSource('/events');
-    source.onmessage = (message: MessageEvent<string>) => {
-      const next = JSON.parse(message.data) as ServerState;
-      // A restarted server has a new control token, so the page must reload.
-      if (bootId.current && next.bootId !== bootId.current) return location.reload();
-      bootId.current = next.bootId;
-      receivedAt.current = performance.now();
-      setLive(true);
-      setState(next);
+    // The split is asked for only after Show the split was clicked, and no longer once it is hidden again.
+    if (!isAsking) return;
+    let isStopped = false;
+    const ask = async () => {
+      const answer = await post<Split>('split');
+      if (isStopped) return;
+      setSplit(answer.data);
+      if (answer.error) setError(answer.error);
     };
-    source.onerror = () => {
-      setLive(false);
-      // EventSource retries by itself unless the browser gave up on it.
-      if (source.readyState === EventSource.CLOSED) setTimeout(() => location.reload(), RELOAD_MS);
-    };
-    // The countdown is redrawn from the server's time, so a wrong clock on this computer does not matter.
-    const beat = setInterval(() => setBeat((count) => count + 1), CLOCK_MS);
+    void ask();
+    const asking = setInterval(() => void ask(), SPLIT_MS);
     return () => {
-      source.close();
-      clearInterval(beat);
+      isStopped = true;
+      clearInterval(asking);
+      setSplit(null);
     };
-  }, []);
+  }, [isAsking]);
 
   const act = async (action: string, body: object = {}): Promise<void> => {
     setError('');
-    try {
-      const response = await fetch(`/api/${action}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Control-Token': token },
-        body: JSON.stringify(body),
-      });
-      const result = (await response.json()) as { success: boolean; error: string | null };
-      if (!result.success) setError(result.error ?? 'The server refused.');
-    } catch {
-      setError('Could not reach the server. Is it still running?');
-    }
+    const answer = await post(action, body);
+    if (answer.error) setError(answer.error);
   };
 
   const saveSettings = (event: FormEvent<HTMLFormElement>) => {
@@ -177,12 +144,11 @@ function App() {
   }
 
   const { phase, settings, endsAt } = state;
-  const serverNow = state.now + (performance.now() - receivedAt.current);
-  const left = endsAt === null ? '' : clock(endsAt - serverNow);
+  const left = endsAt === null ? '' : clock(endsAt - now);
   return (
     <main>
       <h1>streamDaddy: rock paper scissors</h1>
-      <p role="status">{live ? 'Live' : 'Connection lost. Reconnecting…'}</p>
+      <p role="status">{isLive ? 'Live' : 'Connection lost. Reconnecting…'}</p>
 
       <h2>Match</h2>
       <div id="match" role="status">
@@ -194,6 +160,24 @@ function App() {
         <button type="button" disabled={phase === 'idle'} onClick={() => void act('end')}>End match</button>
       </p>
       <p role="alert">{error}</p>
+
+      <h2>What viewers see</h2>
+      <p>
+        The overlay, as it is on stream now. In OBS the pages are the same addresses as for Trapdoors:{' '}
+        <code>{location.origin}/full</code> at 1920 by 1080 and <code>{location.origin}/overlay</code> at 400 by 300.
+      </p>
+      <div className="rps-preview"><Stage match={state} now={now} view="overlay" /></div>
+
+      <h2>The split</h2>
+      <p>Votes are private until the reveal. If this page can be seen on stream, keep the split hidden: it tells the other chat what to throw.</p>
+      <p><button type="button" aria-pressed={isSplitShown} onClick={() => setIsSplitShown((shown) => !shown)}>{isSplitShown ? 'Hide the split' : 'Show the split'}</button></p>
+      {isSplitShown && (
+        <div role="status">
+          {split
+            ? SIDES.map((side: Side) => <p key={side}>{SIDE_NAMES[side]}: {HANDS.map((hand) => `${hand} ${split[side][hand]}`).join(', ')}.</p>)
+            : <p>Asking…</p>}
+        </div>
+      )}
 
       <h2>Fake chatters</h2>
       <p>
