@@ -9,7 +9,8 @@
   "scripts": {
     "start": "node shared/start.js",
     "test": "node --test",
-    "build": "tsc && vite build",
+    "build": "vite build",
+    "check": "tsc",
     "fake-twitch": "node shared/dev/fake-twitch.js",
     "fake-youtube": "node shared/dev/fake-youtube.js",
     "test-hidden-votes": "node shared/dev/hidden-votes.js"
