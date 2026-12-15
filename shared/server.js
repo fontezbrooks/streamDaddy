@@ -5,7 +5,7 @@ import { writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createGame, checkSettings, MIN_ROUND_MS, WINNER_PAUSE_MS, MAX_EMPTY_COUNTDOWNS } from '../games/trapdoors/game.js';
-import { createRps, checkSettings as checkRpsSettings, SIDES, MAX_REPLAYS, REPLAY_VOTE_MS, maxRounds } from '../games/rock-paper-scissors/rps.js';
+import { createRps, checkSettings as checkRpsSettings, MAX_EMPTY_COUNTDOWNS as MAX_EMPTY_RPS_COUNTDOWNS, SIDES, MAX_REPLAYS, REPLAY_VOTE_MS, maxRounds } from '../games/rock-paper-scissors/rps.js';
 import { createSimulator } from './adapters/simulator.js';
 import { createTwitchAdapter } from './adapters/twitch.js';
 import { createYouTubeAdapter, quotaHours, unitsFor, LAST_WAIT_SECONDS, DAILY_QUOTA_UNITS } from './adapters/youtube.js';
@@ -143,16 +143,18 @@ function allowance(quota, { word, plural, cost, usual, most }) {
   };
 }
 
+/** Joining with too few players costs the same in both games: the most is every countdown it can have before it closes by itself. */
+const emptyCountdowns = (times) => `the countdown runs ${times} times because too few players join`;
+
 /**
  * Trapdoors listens to YouTube chat only while joining is open, so a round costs what its join countdown costs.
- * The most is every countdown joining can have before it closes by itself.
  * @param {import('../games/trapdoors/game.js').Settings} settings
  * @param {Quota} quota
  */
 function trapdoorsAllowance(settings, quota) {
   const usual = unitsFor(settings.joinSeconds, quota.readMs);
   const most = unitsFor(settings.joinSeconds * MAX_EMPTY_COUNTDOWNS, quota.readMs);
-  const cost = `A round uses about ${count(usual)}, or ${count(most)} when the countdown runs ${MAX_EMPTY_COUNTDOWNS} times because too few players join.`;
+  const cost = `A round uses about ${count(usual)}, or ${count(most)} when ${emptyCountdowns(MAX_EMPTY_COUNTDOWNS)}.`;
   return allowance(quota, { word: 'round', plural: 'rounds', cost, usual, most });
 }
 
@@ -165,16 +167,17 @@ function trapdoorsAllowance(settings, quota) {
 function rpsAllowance(settings, quota) {
   const round = (voteSeconds) => unitsFor(voteSeconds + settings.graceSeconds + LAST_WAIT_SECONDS, quota.readMs);
   const points = settings.pointsToWin;
-  const rounds = (number) => unitsFor(settings.joinSeconds, quota.readMs) + number * round(settings.voteSeconds);
+  const joining = (countdowns) => unitsFor(settings.joinSeconds * countdowns, quota.readMs);
+  const rounds = (number, countdowns = 1) => joining(countdowns) + number * round(settings.voteSeconds);
   // Without draws: from the fewest rounds that win it to all of them. At one point to win these are the same.
   const least = rounds(points);
   const usual = rounds(maxRounds(points));
-  // The longest match: every round, each with every draw replay. Not in it: a round played again because nobody at all
-  // voted, or because a chat dropped. Those are rare, and two in a row end the match.
-  const most = usual + maxRounds(points) * MAX_REPLAYS * round(REPLAY_VOTE_MS / 1000);
+  // The longest match: every join countdown, then every round, each with every draw replay. Not in it: a round
+  // played again because nobody at all voted, or because a chat dropped. Those are rare, and two in a row end the match.
+  const most = rounds(maxRounds(points), MAX_EMPTY_RPS_COUNTDOWNS) + maxRounds(points) * MAX_REPLAYS * round(REPLAY_VOTE_MS / 1000);
   const cost = points === 1
-    ? `A match of one round uses about ${count(usual)}, or ${count(most)} with two draw replays.`
-    : `A match to ${points} points uses about ${count(least)} to ${count(usual)}, or up to ${count(most)} when every round is drawn twice first.`;
+    ? `A match of one round uses about ${count(usual)}, or ${count(most)} with two draw replays and when ${emptyCountdowns(MAX_EMPTY_RPS_COUNTDOWNS)}.`
+    : `A match to ${points} points uses about ${count(least)} to ${count(usual)}, or up to ${count(most)} when every round is drawn twice first and ${emptyCountdowns(MAX_EMPTY_RPS_COUNTDOWNS)}.`;
   return allowance(quota, { word: 'match', plural: 'matches', cost, usual, most });
 }
 

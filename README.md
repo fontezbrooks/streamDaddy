@@ -36,7 +36,7 @@ The server must be running on the same computer as OBS.
 
 1. In OBS, add a source: **Browser**.
 2. For a main scene: URL `http://127.0.0.1:4747/full`, width 1920, height 1080.
-3. For a Just Chatting scene: URL `http://127.0.0.1:4747/overlay`, width 400, height 300. Its background is transparent; leave OBS's default custom CSS in place. It shows nothing between rounds.
+3. For a Just Chatting scene: URL `http://127.0.0.1:4747/overlay`, width 400, height 300. Its background is transparent; leave OBS's default custom CSS in place. It shows nothing between rounds. The full view then says that the next round or match is coming, and who won last.
 4. Keep the dashboard in your own browser, not in OBS and not on stream.
 
 Both games use these two sources: they show whichever game is selected, so nothing in OBS changes. They reconnect by themselves if the server restarts. A restart forgets the round in progress.
@@ -118,7 +118,7 @@ YOUTUBE_API_KEY=your-key
 
 The stream must be public, with live chat on. Members-only and private chats cannot be read with an API key.
 
-**The daily allowance.** Google gives each project 10,000 units a day. The game is connected to YouTube chat only while messages count, and each connection of about 10 seconds costs 5 units. A Trapdoors round costs about 30 with the one-minute join countdown, so about 333 rounds a day, or 150 when the countdown runs 5 times because too few players join. A rock paper scissors match of one round costs about 35, or 65 with two draw replays, so about 285 matches a day; a best of three 55 to 75. The game counts what it uses (YouTube does not tell). Both dashboards show the count, what a round or match uses and how many more that leaves today, and warn before it runs out. Then YouTube viewers cannot play until midnight Pacific time; Twitch is not affected. The figures are arithmetic and have not been measured on a real stream.
+**The daily allowance.** Google gives each project 10,000 units a day. The game is connected to YouTube chat only while messages count, and each connection of about 10 seconds costs 5 units. A Trapdoors round costs about 30 with the one-minute join countdown, so about 333 rounds a day, or 150 when the countdown runs 5 times because too few players join. A rock paper scissors match of one round costs about 35, so about 285 matches a day, or 125 with two draw replays and 5 countdowns; a best of three 55 to 75, or up to 225. The game counts what it uses (YouTube does not tell). Both dashboards show the count, what a round or match uses and how many more that leaves today, and warn before it runs out. Then YouTube viewers cannot play until midnight Pacific time; Twitch is not affected. The figures are arithmetic and have not been measured on a real stream.
 
 If YouTube refuses to push its chat, the game reads it every few seconds instead, by itself, and the page says so. That costs about twice as much.
 

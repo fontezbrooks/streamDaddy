@@ -785,7 +785,7 @@ test('Trapdoors says what its own join countdown costs of the YouTube allowance,
   await fresh.send('settings', { joinSeconds: 120, roundSeconds: 3600 });
   assert.match((await fresh.state()).youtubeNote, /A round uses about 60, or 300 when .* about 166 more rounds today\.$/, 'it follows the countdown, not the round length');
   await fresh.send('settings', { game: 'rps' });
-  assert.match((await fresh.state()).youtubeNote, /A match of one round uses about 35, or 65 /, 'and a match keeps its own figures');
+  assert.match((await fresh.state()).youtubeNote, /A match of one round uses about 35, or 125 /, 'and a match keeps its own figures');
 
   const enough = await appWithUnitsUsed(t, 9_849);
   assert.equal((await enough.state()).youtubeWarning, null, 'exactly enough for the longest wait for players');
@@ -804,27 +804,28 @@ test('the quota warning: the dashboard is told what a match costs, and warned be
   await fresh.send('settings', { game: 'rps' });
   const early = await fresh.state();
   // Finding the chat cost 1 unit. Defaults: a 30 s join, then a 20 s vote, an 8 s lock and 3 s for late votes. One connection every 10 s.
-  assert.equal(early.youtubeNote, 'YouTube chat: this app has used about 1 of YouTube\'s 10,000 free units today. A match of one round uses about 35, or 65 with two draw replays. That is enough for about 285 more matches today.');
+  // The most: 75 for five countdowns, 20 for the vote and 15 for each of two draw replays.
+  assert.equal(early.youtubeNote, 'YouTube chat: this app has used about 1 of YouTube\'s 10,000 free units today. A match of one round uses about 35, or 125 with two draw replays and when the countdown runs 5 times because too few players join. That is enough for about 285 more matches today.');
   assert.equal(early.youtubeWarning, null);
   await fresh.send('settings', { joinSeconds: 60, voteSeconds: 60, graceSeconds: 30 });
-  assert.match((await fresh.state()).youtubeNote, /one round uses about 80, or 130 with two draw replays/);
+  assert.match((await fresh.state()).youtubeNote, /one round uses about 80, or 250 with two draw replays/);
 
   // Best of three, back at the default times: a 15-unit join, then 20 units a round and 15 for each draw replay.
   await fresh.send('settings', { joinSeconds: 30, voteSeconds: 20, graceSeconds: 8, pointsToWin: 2 });
-  assert.match((await fresh.state()).youtubeNote, /A match to 2 points uses about 55 to 75, or up to 165 when every round is drawn twice first\. That is enough for about 133 more matches today\./);
+  assert.match((await fresh.state()).youtubeNote, /A match to 2 points uses about 55 to 75, or up to 225 when every round is drawn twice first and the countdown runs 5 times because too few players join\. That is enough for about 133 more matches today\./);
   await fresh.send('settings', { pointsToWin: 3 });
-  assert.match((await fresh.state()).youtubeNote, /A match to 3 points uses about 75 to 115, or up to 265 /);
+  assert.match((await fresh.state()).youtubeNote, /A match to 3 points uses about 75 to 115, or up to 325 /);
 
-  const longer = await appWithUnitsUsed(t, 9_900);
+  const longer = await appWithUnitsUsed(t, 9_874);
   await longer.send('settings', { game: 'rps' });
-  assert.equal((await longer.state()).youtubeWarning, null, 'enough for the longest match to one point');
+  assert.equal((await longer.state()).youtubeWarning, null, 'exactly enough for the longest match to one point');
   await longer.send('settings', { pointsToWin: 2 });
-  assert.match((await longer.state()).youtubeWarning, /about 99 units are left by this app's count, and a match can use 165/);
+  assert.match((await longer.state()).youtubeWarning, /about 125 units are left by this app's count, and a match can use 225/);
 
   const late = await appWithUnitsUsed(t, 9_950);
   await late.send('settings', { game: 'rps' });
   const warned = await late.state();
-  assert.equal(warned.youtubeWarning, 'YouTube\'s free daily allowance is nearly used up: about 49 units are left by this app\'s count, and a match can use 65. If it runs out during a match, YouTube chat drops out. It resets at midnight Pacific time.');
+  assert.equal(warned.youtubeWarning, 'YouTube\'s free daily allowance is nearly used up: about 49 units are left by this app\'s count, and a match can use 125. If it runs out during a match, YouTube chat drops out. It resets at midnight Pacific time.');
   assert.match(warned.youtubeNote, /about 1 more match today/);
   assert.doesNotMatch(JSON.stringify(warned) + JSON.stringify(early), new RegExp(KEY), 'the key is never in what the pages are sent');
 
