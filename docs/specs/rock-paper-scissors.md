@@ -1,6 +1,6 @@
 # Rock paper scissors: Twitch chat against YouTube chat
 
-A spec, written 14 December 2026. [Build steps](#build-steps) 1, 2 and 3 are built; the rest is not. Platform facts were checked that day against the numbered [sources](#sources). What I could not confirm is marked **not confirmed**.
+A spec, written 14 December 2026. [Build steps](#build-steps) 1 to 4 are built; the rest is not. Platform facts were checked that day against the numbered [sources](#sources). What I could not confirm is marked **not confirmed**.
 
 Fontez answered the open questions the same day. His answers are in [Decisions](#decisions-14-december-2026) and the rest of the spec follows them. What comes after this proof of concept is in [Next phase](#next-phase-votes-nobody-can-read).
 
@@ -65,6 +65,7 @@ This is a hard rule, not a default. **The split** means anything that says or hi
 - Each side's hand is decided when the lock ends and first sent with the reveal.
 - The dashboard gets the split from a separate request that needs the control token, and only asks for it after **Show the split** is clicked.
 - **A test proves it.** It plays the same round twice through the real server, with the same voters at the same times but different votes, and records the public event stream. Every message before the reveal must be identical in both runs, the server's time stamp aside. It also checks that no such message names a hand. This test is part of build step 2 and must never be skipped.
+- **The streamer's pick is covered by the rule** and by the same test: see the choices for step 4.
 
 **What the rule does not cover: the chats themselves.** Typed votes are ordinary chat messages. Each chat sees only its own, but anyone who opens the other platform's chat can read them. streamDaddy cannot hide another site's chat. Two things blunt it and neither removes it: votes can change and the last one counts, so a chat can flood `!rock` and switch at the end; and the spy still has to count messages by hand. Fontez accepted this for the proof of concept (decision 5). Closing it is the [next phase](#next-phase-votes-nobody-can-read).
 
@@ -216,7 +217,7 @@ One pull request each.
 1. **The repo layout** above. No behaviour change, no rock paper scissors code.
 2. **The rules, playable with fake chatters.** `rps.js` with tests, the Game setting, simulator sides and fake votes, the public state without the split and the test that proves it, and a bare React dashboard page that runs a whole match and shows the result as text.
 3. **The overlay and full view:** drawn hands, clock, lock, reveal, match over. Also the request for the split and the dashboard's **Show the split**. Built.
-4. **Chat against the streamer.** After this you can play with one chat.
+4. **Chat against the streamer.** After this you can play with one chat. Built.
 5. **Real YouTube chat,** straight after, because you stream to both at once (decision 2): listening during votes, the read after the lock, the disconnect rule, the quota warning. After this the first live test is the real game, Twitch against YouTube.
 6. **Best of three, clutch pick, streak.** Comeback rule and taunt can follow.
 
@@ -261,6 +262,26 @@ While building step 3:
 - **Styles are plain** (no container queries, no nesting): the browser inside OBS can be an old one. Sizes are a share of the frame's width, so a source of another size with the same shape scales.
 - **Side names are still fixed** as "Twitch chat" and "YouTube chat". The setting can come when someone needs it.
 - **Still not built:** sounds. The rule allows none that depend on the votes; step 3 has none at all.
+
+While building step 4:
+
+- **When it applies.** The kind of match is decided when **Open match** or **Rematch** is pressed: with exactly one of the two chats connected, that chat plays the streamer. With both connected, or with none (fake chatters only), the two chats play each other, as before. "Connected" means the chat's status is connected, not merely set up.
+- **The kind is fixed for the whole match.** A chat that connects or drops during a match changes nothing in it. If the one chat drops, its votes so far stand; with none, the streamer's pick takes the point, or the round is void. The full disconnect rule is step 5. Auto rematch plays the same kind again; a pressed **Rematch** decides afresh.
+- **The dashboard can ask for a kind:** "decided by the connected chats" (the default), "two chats" or "one chat against you". It is there so fake chatters can play both kinds whatever is connected, and it is not saved. Asked for with both chats or no chat connected, "one chat against you" makes it Twitch chat.
+- **The sides.** The chat keeps its place and colour: Twitch chat on the left in purple, or YouTube chat on the right in red. The streamer takes the other place. The public state says which two sides play (`sides`).
+- **Start.** One joined player in the chat. The streamer does not join. The 5-empty-countdowns rule is unchanged.
+- **The pick** is made on the dashboard during the vote and the lock, and the last one counts. It is kept inside the rules beside the votes and reaches the public state only in the result, at the reveal.
+- **"Picked" is not in the public event stream at all.** Not which hand, and not whether there is a pick: the stream is the same, message for message, whether the streamer picked early, late, twice or never. The dashboard learns "picked" from the answer to its own click and, after a reload, from `POST /api/picked`, which needs the control token and answers yes or no. The other way considered was to count the pick like a voter; a count says nothing about the hand, but it would tell viewers when the house is about to play.
+- **The pick request is `POST /api/pick`.** Its answer carries nothing. The dashboard does not keep the hand, only "picked", and nothing is saved in the browser. After the click the focus moves from the button to the status line above the three buttons, so no focus ring or pressed look marks a hand. What the page cannot hide is the mouse pointer: a streamer who shows the dashboard on stream shows where they click.
+- **The split never holds the pick.** `POST /api/split` and the reveal's split are the chat's votes only, before the reveal and after it. In a match against the streamer **Show the split** still works: it shows the streamer what the chat is throwing, which the streamer can also read in their own chat. The dashboard says so.
+- **No pick in time: the house picks at random,** with the same seeded random source as a tie-break. The result says so (`house`). The pages then name the side "The house", and the full view adds "No pick in time: the house picked". Before the reveal the side is always "The streamer" with "Picks in secret" under the fist.
+- **What "nobody votes" means against the streamer.** A pick counts as that side's vote. So: the streamer picked and the chat did not vote, the streamer takes the point, by the table's "nobody votes on one side". No pick and no chat vote is "nobody votes at all": the round is void, the house does not throw a hand, and the second void round in a row ends the match and switches auto off. No pick but the chat voted: the house picks and the round is played.
+- **Draws and replays** are as between two chats: the same hand is a draw, replayed with the 10-second clock, twice at most. Each round starts with no pick.
+- **The streamer's colour is teal, `#008573`.** White text on it has a contrast of 4.6 to 1, about the same as on Twitch purple. It is fixed in the stylesheet with the other two.
+- **Only Twitch chat can really play the streamer yet.** YouTube chat is still read only while joining is open (step 5), so a YouTube-only match can be joined but not voted in.
+- **The rock paper scissors page has no Twitch sign-in button.** Connect Twitch is on the Trapdoors dashboard, which hides it while rock paper scissors is selected. A saved sign-in connects at start-up whichever game is selected.
+- **The test for the rule now also plays a match against the streamer five times** through the real server, with the same chat votes: no pick, rock, paper, a pick changed during the lock, and a pick made only during the lock. Every message of the public event stream before the reveal must be the same in all five, and so must every answer to the split request. It also checks that the answer to a pick carries nothing and that a pick and "picked" are refused without the control token in every stage. Counting the pick as a voter, and putting the pick in the split, were each tried on purpose: the test failed both times.
+- **Small display changes found on the way:** a side with no votes shows "No votes" in place of three zeros, and match over after a walkover says who did not vote in place of "takes the point" a second time.
 
 ## Decisions, 14 December 2026
 
