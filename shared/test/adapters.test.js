@@ -805,3 +805,94 @@ test('YouTube quota: the Pacific day, and what listening for a while costs', () 
   assert.equal(unitsFor(31), 20);
   assert.equal(unitsFor(60, 5_000), 60, 'the old reads');
 });
+
+// --- the stream's link: set and changed while the game runs ---
+
+/** The real adapter with no stream yet, against the stand-in. `paste` is what the server does with a new link. */
+const withoutStream = async (t) => {
+  const fake = await startFakeYouTube();
+  const messages = [], statuses = [];
+  const adapter = createYouTubeAdapter({ apiKey: KEY }, { apiUrl: fake.apiUrl, sleep: () => new Promise((resolve) => setTimeout(resolve, 1)) });
+  t.after(() => { adapter.stop(); fake.close(); });
+  const start = () => adapter.start((message) => messages.push(message), (status) => statuses.push(status));
+  const paste = (videoId) => { adapter.setVideo(videoId); return start(); };
+  await start();
+  return { fake, adapter, messages, statuses, paste };
+};
+
+test('YouTube adapter with no stream link yet: it is off, asks YouTube nothing and waits for a link', async (t) => {
+  const { fake, adapter, statuses, paste } = await withoutStream(t);
+  assert.equal(adapter.video, null);
+  assert.deepEqual(statuses, [{ status: 'off', detail: 'no stream link yet' }]);
+  adapter.setListening(true);
+  await adapter.flush();
+  assert.equal(fake.requests.length, 0);
+  // The link comes while a round is open: the chat is read at once.
+  await paste('FIRSTVIDEO1');
+  assert.equal(adapter.video, 'FIRSTVIDEO1');
+  assert.equal(statuses.at(-1).status, 'connected');
+  assert.equal(fake.requests[0].params.id, 'FIRSTVIDEO1');
+  await until(() => fake.open === 1, 'the connection');
+});
+
+test('YouTube adapter: a new link replaces the old stream, and what the old one answers late is ignored', async (t) => {
+  const { fake, adapter, messages, statuses, paste } = await withoutStream(t);
+  adapter.setListening(true);
+  await paste('FIRSTVIDEO1');
+  await until(() => fake.open === 1, 'the first connection');
+  fake.videos.set('ENDEDVIDEO1', { liveStreamingDetails: { actualEndTime: '2026-12-14T10:00:00Z' } });
+  // Two links, one right after the other: only the last one counts, whichever is answered last.
+  await Promise.all([paste('ENDEDVIDEO1'), paste('SECONDVIDEO')]);
+  await until(() => fake.open === 1 && fake.reads.length === 2, 'the old connection closed and a new one open');
+  assert.equal(statuses.at(-1).status, 'connected');
+  fake.say('Ada', '!join', Date.now() + 1_000);
+  await until(() => messages.length > 0, 'the message');
+  await pause();
+  assert.equal(messages.length, 1, 'read once, not by both');
+
+  await paste(null);
+  assert.deepEqual(statuses.at(-1), { status: 'off', detail: 'no stream link yet' });
+  await until(() => fake.open === 0, 'the connection to be closed');
+});
+
+test('YouTube adapter: why a stream has no chat, in words that say what to do', async (t) => {
+  const { fake, adapter, statuses, paste } = await withoutStream(t);
+  fake.videos.set('ENDEDVIDEO1', { liveStreamingDetails: { actualStartTime: '2026-12-14T09:00:00Z', actualEndTime: '2026-12-14T10:00:00Z' } });
+  fake.videos.set('NOTLIVEYET1', { liveStreamingDetails: { scheduledStartTime: '2026-12-16T10:00:00Z' } });
+  fake.videos.set('JUSTAVIDEO1', {});
+  fake.videos.set('NOSUCHVIDEO', null);
+  for (const [id, said] of [
+    ['ENDEDVIDEO1', /stream has ended\. Paste the link of the new one/],
+    ['NOTLIVEYET1', /not live yet, or its chat is off/],
+    ['JUSTAVIDEO1', /not a live stream/],
+    ['NOSUCHVIDEO', /no video|found no/i],
+  ]) {
+    await paste(id);
+    assert.equal(statuses.at(-1).status, 'error', id);
+    assert.match(statuses.at(-1).detail, said);
+  }
+  // The same link again is how the streamer tries again, once live.
+  fake.videos.delete('NOTLIVEYET1');
+  await paste('NOTLIVEYET1');
+  assert.equal(statuses.at(-1).status, 'connected');
+  // After a failure that lasts, such as the end of the stream, a new link starts afresh.
+  adapter.setListening(true);
+  await until(() => fake.open === 1, 'the connection');
+  fake.mode = 'ended';
+  await until(() => statuses.at(-1).status === 'error', 'the end');
+  assert.match(statuses.at(-1).detail, /stream has ended\. Paste the link of the new one/);
+  fake.mode = 'ok';
+  await paste('NEXTSTREAM1');
+  await until(() => fake.open === 1, 'the new stream to be read');
+  assert.equal(statuses.at(-1).status, 'connected');
+});
+
+test('YouTube adapter: a key Google does not know is named as the trouble, and is not shown', async () => {
+  // The body Google sends: the reason is badRequest, and the details say it is the key.
+  const body = { error: { code: 400, message: `API key not valid: ${KEY}`, errors: [{ reason: 'badRequest' }], details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'API_KEY_INVALID' }] } };
+  const statuses = [];
+  const adapter = createYouTubeAdapter({ apiKey: KEY, videoId: 'VID' }, { fetch: async () => json(body, 400) });
+  await adapter.start(() => {}, (status) => statuses.push(status));
+  assert.match(statuses.at(-1).detail, /API key is not valid.*YOUTUBE_API_KEY.*\.env/);
+  assert.doesNotMatch(JSON.stringify(statuses), new RegExp(KEY));
+});

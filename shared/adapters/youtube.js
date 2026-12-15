@@ -95,13 +95,27 @@ const failure = (message, flags = {}) => Object.assign(new Error(message), flags
 /** The HTTP status for DEADLINE_EXCEEDED. The docs give a pushing connection a deadline of 30 seconds. */
 const DEADLINE = 504;
 const UNREACHABLE = 'Could not reach YouTube.';
-const STREAM_ENDED = 'The YouTube stream has ended.';
+const STREAM_ENDED = 'That YouTube stream has ended. Paste the link of the new one.';
+const NO_STREAM = 'no stream link yet';
+const BAD_KEY = 'The API key is not valid. Check YOUTUBE_API_KEY in the .env file, then restart.';
 // The reasons YouTube gives in an error's body that need their own words.
 const REASONS = {
   quotaExceeded: ["YouTube's free daily allowance is used up. It resets at midnight Pacific time.", { isLasting: true, isFinal: true }],
   liveChatEnded: [STREAM_ENDED, { isLasting: true, isFinal: true }],
   rateLimitExceeded: ['YouTube asked for fewer requests.', { isLasting: false }],
 };
+
+/**
+ * Why a video has no chat to read, in words for the dashboard.
+ * @param {any} video a `video` resource with its liveStreamingDetails, or undefined when YouTube knows no such video
+ * https://developers.google.com/youtube/v3/docs/videos#liveStreamingDetails
+ */
+function whyNoChat(video) {
+  if (!video) return 'YouTube found no video for that link. Check that the stream is not private.';
+  if (!video.liveStreamingDetails) return 'That video is not a live stream. Paste the link of your live stream.';
+  if (video.liveStreamingDetails.actualEndTime) return STREAM_ENDED;
+  return 'That stream is not live yet, or its chat is off. Try again once you are live.';
+}
 
 /**
  * @param {number} status
@@ -113,6 +127,7 @@ function refusal(status, error) {
   const reason = /^\w{1,40}$/.test(given) ? given : null;
   const answer = `HTTP ${status}${reason ? `, ${reason}` : ''}`;
   if (Object.hasOwn(REASONS, reason)) return failure(REASONS[reason][0], { ...REASONS[reason][1], status, reason, answer });
+  if (error?.details?.some?.((detail) => detail?.reason === 'API_KEY_INVALID')) return failure(BAD_KEY, { isLasting: true, status, reason, answer });
   const hint = status === 403 ? ' (the key is not allowed, or the chat cannot be read)' : '';
   return failure(`YouTube API answered HTTP ${status}${hint}.`, { isLasting: status < 500, status, reason, answer });
 }
@@ -157,12 +172,12 @@ function savedQuota(file) {
 }
 
 /**
- * @param {{apiKey: string, videoId: string}} config videoId is the live stream's video id
+ * @param {{apiKey: string, videoId?: string}} config videoId is the live stream's video id. It can be set and changed later, with setVideo.
  * @param {{fetch?: typeof fetch, now?: () => number, sleep?: (ms: number) => Promise<void>, apiUrl?: string, quotaFile?: string, maxOpenMs?: number}} [deps]
  *   replaceable for tests and for the local stand-in. quotaFile is where the day's count of quota units is kept.
- * @returns {ChatAdapter & {flush: () => Promise<void>, quota: () => {used: number, readMs: number, oldReads: string | null}}}
+ * @returns {ChatAdapter & {video: string | null, setVideo: (videoId: string | null) => void, flush: () => Promise<void>, quota: () => {used: number, readMs: number, oldReads: string | null}}}
  */
-export function createYouTubeAdapter({ apiKey, videoId }, deps = {}) {
+export function createYouTubeAdapter({ apiKey, videoId = null }, deps = {}) {
   const fetchFn = deps.fetch ?? globalThis.fetch;
   const now = deps.now ?? (() => Date.now());
   const sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -170,6 +185,8 @@ export function createYouTubeAdapter({ apiKey, videoId }, deps = {}) {
   const maxOpenMs = deps.maxOpenMs ?? MAX_OPEN_MS;
   let onMessage = () => {};
   let onStatus = () => {};
+  let video = videoId;
+  let starts = 0; // bumping this makes a start that is still waiting for YouTube give up
   let liveChatId = null;
   let wanted = false;
   let generation = 0; // bumping this stops the running listen loop
@@ -329,22 +346,37 @@ export function createYouTubeAdapter({ apiKey, videoId }, deps = {}) {
 
   return {
     platform: 'youtube',
+    /** The video id of the stream whose chat is read, or null. */
+    get video() { return video; },
+    /** Another stream, or none. It counts from the next start(), which may come while the old one is being read. */
+    setVideo(id) { video = id; },
+    /** Finds the stream's chat. Called again, it lets go of the old stream and starts afresh, as after a new link. */
     async start(messageHandler, statusHandler) {
+      const mine = ++starts;
       onMessage = messageHandler;
       onStatus = statusHandler;
+      hangUp();
+      liveChatId = null;
+      down = null;
+      oldReads = null;
       said = '';
+      if (!video) return say('off', NO_STREAM);
       onStatus({ status: 'connecting' });
       try {
-        const response = await request('videos', { part: 'liveStreamingDetails', id: videoId }, UNITS_TO_FIND_CHAT);
-        liveChatId = (await response.json()).items?.[0]?.liveStreamingDetails?.activeLiveChatId ?? null;
-        if (!liveChatId) throw new Error('That video has no active live chat. Is the stream live?');
+        const response = await request('videos', { part: 'liveStreamingDetails', id: video }, UNITS_TO_FIND_CHAT);
+        const found = (await response.json()).items?.[0];
+        if (mine !== starts) return;
+        liveChatId = found?.liveStreamingDetails?.activeLiveChatId ?? null;
+        if (!liveChatId) throw new Error(whyNoChat(found));
       } catch (error) {
-        return say('error', error.message);
+        if (mine === starts) say('error', error.message);
+        return;
       }
       say('connected', CONNECTED);
       if (wanted) listen();
     },
     stop() {
+      starts++;
       wanted = false;
       hangUp();
     },
@@ -359,7 +391,7 @@ export function createYouTubeAdapter({ apiKey, videoId }, deps = {}) {
         down = null;
         return say('connected', 'the last read failed; chat is read again when the next match opens');
       }
-      // After a lasting failure chat is not read again until a restart: asking would be charged and answered the same.
+      // After a lasting failure chat is not read again until a link is given: asking would be charged and answered the same.
       if (liveChatId && down !== 'lasting') return listen();
     },
     /**

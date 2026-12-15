@@ -1,22 +1,24 @@
 /* The full view and the overlay. Every size is in em, and 1em is a fixed share of the frame's width:
    1/100 for the full view (19.2px at 1920), 1/25 for the overlay (16px at 400). Plain properties only,
-   because the browser inside OBS can be an old one. */
+   because the browser inside OBS can be an old one. The colours are tokens. */
+@import '../../../../shared/ui/tokens.css';
+
 .rps-page-full, .rps-page-overlay { margin: 0; overflow: hidden; }
-.rps-page-full { background: radial-gradient(circle at 50% 0, #2a1c47, #15101f 60%); min-height: 100vh; }
+.rps-page-full { background: radial-gradient(circle at 50% 0, var(--night-glow), var(--night) 60%); min-height: 100vh; }
 .rps-page-overlay { background: transparent; }
 .rps-page-full .rps-stage { font-size: 1vw; width: 100vw; height: 100vh; }
 .rps-page-overlay .rps-stage { font-size: 4vw; width: 100vw; height: 75vw; }
 
 .rps-stage {
-  --rps-twitch: #9146ff;
-  --rps-youtube: #ff0033;
+  --rps-twitch: var(--twitch);
+  --rps-youtube: var(--youtube);
   /* The streamer's side: a teal, so it is neither chat's colour. White text on it has a contrast of 4.6 to 1. */
-  --rps-streamer: #008573;
-  --rps-ink: #f6f2ff;
-  --rps-gold: #ffc53d;
+  --rps-streamer: var(--streamer);
+  --rps-ink: var(--ink);
+  --rps-gold: var(--gold);
   box-sizing: border-box;
   display: flex; flex-direction: column; align-items: center; justify-content: center;
-  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; font-weight: 700; line-height: 1.15;
+  font-family: var(--font); font-weight: 700; line-height: 1.15;
   color: var(--rps-ink); text-align: center; text-shadow: 0 0.06em 0.12em #000a;
   overflow: hidden;
 }
@@ -76,7 +78,7 @@
 
 /* --- overlay: one readable panel on a transparent page --- */
 .rps-overlay { padding: 0.5em; }
-.rps-overlay::before { content: ''; position: absolute; z-index: -1; top: 0.5em; right: 0.5em; bottom: 0.5em; left: 0.5em; border-radius: 1em; background: #15101fe6; border: 0.12em solid #45346a; }
+.rps-overlay::before { content: ''; position: absolute; z-index: -1; top: 0.5em; right: 0.5em; bottom: 0.5em; left: 0.5em; border-radius: 1em; background: var(--night-glass); border: 0.12em solid var(--plank-edge); }
 .rps-overlay { position: relative; z-index: 0; }
 .rps-overlay .rps-title { font-size: 1em; margin-bottom: 0.3em; }
 .rps-overlay .rps-headline { font-size: 1.9em; }
@@ -112,8 +114,8 @@
 .rps-overlay[data-phase='finished'] .rps-headline { font-size: 2em; }
 
 /* --- the dashboard's preview: a streamer who asked for less motion gets none --- */
-.rps-preview { width: 400px; height: 300px; background: #3a3a44; }
-.rps-preview .rps-stage { font-size: 16px; width: 400px; height: 300px; }
+.rps-preview { container-type: inline-size; width: 100%; max-width: 400px; aspect-ratio: 4 / 3; margin-top: var(--space-2); border-radius: var(--radius-small); overflow: hidden; background: #3a3a44; }
+.rps-preview .rps-stage { font-size: 4cqw; width: 100%; height: 100%; }
 @media (prefers-reduced-motion: reduce) {
   .rps-preview *, .rps-preview *::before { animation: none !important; transition: none !important; }
 }

@@ -395,6 +395,17 @@ The questions that phase has to answer. **None of them is researched.**
 4. Would a Chrome extension for viewers on youtube.com work?
 5. What would that Chrome extension need? As far as we can see now: every viewer installs it, it is desktop only, and it needs a public server for the clicks.
 
+## One look for both games (15 December 2026)
+
+This changes what is said above:
+
+- **The pages.** `/` and `/dashboard` are the home page, with a card for each game. Trapdoors' dashboard is at `/trapdoors`, this game's stays at `/rps`. Both are React and built from one design library, `shared/ui`, in one build at the top of the repo.
+- **The rock paper scissors dashboard has Connect Twitch** and every other connection: one panel, the same on every page.
+- **The YouTube stream is a link pasted on a page,** not a line in `.env`. It is saved with the settings and changes without a restart. After a failure that will not pass by asking, such as the end of the stream, a new link (or **Try again**) starts YouTube chat afresh; no restart is needed.
+- **The game can be changed while a round or match is on,** but only by a request that says so (`end: true`), which a page sends after it has asked the streamer. A round or match that is over does not count as on, unless auto is about to open the next one.
+- **`realChats` in the public event stream** names the real chats in the round or match. It says nothing about votes.
+- **Every start builds what is out of date,** so `bun install` and `bun run build` are no longer typed by hand.
+
 ## Sources
 
 All read on 14 December 2026, unless a source says otherwise.

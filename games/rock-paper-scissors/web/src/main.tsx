@@ -3,36 +3,24 @@
 // server for the split, a request that needs the control token. In a match against the streamer the pick is
 // sent from here and never shown back: the page keeps "picked" and not the hand. Names come from strangers;
 // React writes them as plain text.
-import { StrictMode, useEffect, useRef, useState, type FormEvent } from 'react';
-import { createRoot } from 'react-dom/client';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { OtherGameCard } from '../../../../shared/ui/ChooseGame';
+import { ObsCard, RealChats, SettingsCard, TestingCard } from '../../../../shared/ui/cards';
+import { Button, Card, ErrorLine, Field, Hint, Page, Row, Select, StatusLine } from '../../../../shared/ui/components';
+import { Connections } from '../../../../shared/ui/Connections';
+import { post, useAction } from '../../../../shared/ui/control';
+import { GAMES } from '../../../../shared/ui/games';
+import { useLive } from '../../../../shared/ui/live';
+import { render } from '../../../../shared/ui/render';
 import { Stage } from './Stage';
-import { CHATS, HANDS, STREAMER, useLive, type Hand, type Match, type Result, type Side, type Split } from './live';
+import { CHATS, HANDS, STREAMER, type Hand, type Match, type Result, type ServerState, type Settings, type Side, type Split } from './live';
 import { clock, overDetail, scoreLine, sideNames, streakText } from './view.js';
 
 const WINS: Record<Hand, string> = { rock: 'Rock crushes scissors', paper: 'Paper covers rock', scissors: 'Scissors cut paper' };
 const FAKES_PER_PRESS = 5;
 const SPLIT_MS = 1000;
-const token = document.querySelector<HTMLMetaElement>('meta[name="control-token"]')?.content ?? '';
-
-interface Answer<T> {
-  data: T | null;
-  error: string | null;
-}
-
-/** A control action. Only this page can send one: it carries the control token. */
-async function post<T>(action: string, body: object = {}): Promise<Answer<T>> {
-  try {
-    const response = await fetch(`/api/${action}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Control-Token': token },
-      body: JSON.stringify(body),
-    });
-    const result = (await response.json()) as { success: boolean; data?: T | null; error: string | null };
-    return result.success ? { data: result.data ?? null, error: null } : { data: null, error: result.error ?? 'The server refused.' };
-  } catch {
-    return { data: null, error: 'Could not reach the server. Is it still running?' };
-  }
-}
+const NO_VOTES: Record<Hand, number> = { rock: 0, paper: 0, scissors: 0 };
+const POINTS = [[1, '1 (one round)'], [2, '2 (best of three)'], [3, '3 (best of five)']] as const;
 
 type Names = Record<string, string>;
 const VERSUS = [
@@ -106,7 +94,8 @@ function matchLines(match: Match, left: string): string[] {
  * it, no text. The page does not keep the hand at all, only "picked", which it asks the server for, so a
  * reload shows the same.
  */
-function Pick({ canPick, onError }: { canPick: boolean; onError: (error: string) => void }) {
+function Pick({ canPick }: { canPick: boolean }) {
+  const { act, error } = useAction();
   const [isPicked, setIsPicked] = useState(false);
   const status = useRef<HTMLParagraphElement>(null);
 
@@ -125,10 +114,8 @@ function Pick({ canPick, onError }: { canPick: boolean; onError: (error: string)
   const pick = async (hand: Hand): Promise<void> => {
     // Focus leaves the button at once and goes to the line above all three, so no focus ring marks the hand.
     status.current?.focus();
-    onError('');
-    const answer = await post('pick', { hand });
-    if (answer.error) return onError(answer.error);
-    setIsPicked(true);
+    const { error: refused } = await act('pick', { hand });
+    if (!refused) setIsPicked(true);
   };
 
   const said = !canPick
@@ -137,36 +124,70 @@ function Pick({ canPick, onError }: { canPick: boolean; onError: (error: string)
       ? 'Picked. You can change it until the lock ends.'
       : 'No pick yet. If there is none when the lock ends, the house picks at random.';
   return (
-    <>
-      <h2>Your pick</h2>
-      <p>This match is against you. Your pick is private until the reveal, like the votes: this page never shows which hand you picked.</p>
-      <p ref={status} tabIndex={-1} role="status" className="rps-pick-status">{said}</p>
-      <p>
-        {HANDS.map((hand) => <button key={hand} type="button" className="rps-pick" disabled={!canPick} onClick={() => void pick(hand)}>{hand}</button>)}
-      </p>
-    </>
+    <Card title="Your pick">
+      <p ref={status} tabIndex={-1} role="status" className="ui-status rps-pick-status">{said}</p>
+      <Row>
+        {HANDS.map((hand) => <Button key={hand} className="rps-pick" disabled={!canPick} onClick={() => void pick(hand)}>{hand}</Button>)}
+      </Row>
+      <ErrorLine>{error}</ErrorLine>
+      <Hint>This match is against you. Your pick is private until the reveal, like the votes: this page never shows which hand you picked.</Hint>
+    </Card>
   );
 }
 
-function App() {
-  const { state, isLive, now } = useLive();
-  const [error, setError] = useState('');
+function MatchCard({ match, now }: { match: Match; now: number }) {
+  const { act, error } = useAction();
   // Not saved: every load starts with the kind of match decided by the connected chats.
   const [versus, setVersus] = useState<string>(VERSUS[0][0]);
+  const { phase, endsAt } = match;
+  const [first, ...lines] = matchLines(match, endsAt === null ? '' : clock(endsAt - now));
+  return (
+    <Card title="Match">
+      <div id="match" role="status">
+        <p className="ui-status">{first}</p>
+        {lines.map((line) => <p key={line}>{line}</p>)}
+      </div>
+      <Row>
+        <Button kind="primary" disabled={phase !== 'idle' && phase !== 'finished'} onClick={() => void act('open', { versus })}>{phase === 'finished' ? 'Rematch' : 'Open match'}</Button>
+        <Button disabled={phase !== 'joining'} onClick={() => void act('start')}>Start now</Button>
+        <Button kind="danger" disabled={phase === 'idle'} onClick={() => void act('end')}>End match</Button>
+      </Row>
+      <ErrorLine>{error}</ErrorLine>
+      <RealChats state={match} word="match" />
+      <Row><Select label="Kind of match" options={VERSUS} value={versus} onChange={(event) => setVersus(event.target.value)} /></Row>
+      <Hint>With one chat connected when the match opens, that chat plays against you. With both, or none, the two chats play each other. The kind is fixed for the whole match.</Hint>
+    </Card>
+  );
+}
+
+function MatchSettings({ settings }: { settings: Settings }) {
+  return (
+    <SettingsCard
+      title="Match settings" settings={settings} autoLabel="Auto: after a match, open a rematch by itself"
+      hint="Auto applies at once. The times apply from the next countdown and the next vote, the points to win from the next match. The grace is extra time after the clock, for viewers who see the stream late. Settings are kept when the game restarts."
+    >
+      <Field label="Join countdown (seconds)" name="joinSeconds" type="number" min={5} max={600} required defaultValue={settings.joinSeconds} />
+      <Field label="Vote time (seconds)" name="voteSeconds" type="number" min={10} max={60} required defaultValue={settings.voteSeconds} />
+      <Field label="Grace for stream delay (seconds)" name="graceSeconds" type="number" min={0} max={30} required defaultValue={settings.graceSeconds} />
+      <Select label="Points to win" name="pointsToWin" options={POINTS} defaultValue={settings.pointsToWin} />
+    </SettingsCard>
+  );
+}
+
+/** The split, asked for only after Show the split was clicked, and no longer once it is hidden again. */
+function SplitCard({ match }: { match: Match }) {
+  const { act, error } = useAction();
   // Never saved: every load of the dashboard starts with the split hidden.
-  const [isSplitShown, setIsSplitShown] = useState(false);
+  const [isShown, setIsShown] = useState(false);
   const [split, setSplit] = useState<Split | null>(null);
-  const isAsking = isSplitShown && state?.game === 'rps';
+  const names: Names = sideNames(match);
 
   useEffect(() => {
-    // The split is asked for only after Show the split was clicked, and no longer once it is hidden again.
-    if (!isAsking) return;
+    if (!isShown) return;
     let isStopped = false;
     const ask = async () => {
-      const answer = await post<Split>('split');
-      if (isStopped) return;
-      setSplit(answer.data);
-      if (answer.error) setError(answer.error);
+      const { data } = await act<Split>('split');
+      if (!isStopped) setSplit(data);
     };
     void ask();
     const asking = setInterval(() => void ask(), SPLIT_MS);
@@ -175,145 +196,79 @@ function App() {
       clearInterval(asking);
       setSplit(null);
     };
-  }, [isAsking]);
+    // `act` is made again on every draw and always does the same.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isShown]);
 
-  const act = async (action: string, body: object = {}): Promise<void> => {
-    setError('');
-    const answer = await post(action, body);
-    if (answer.error) setError(answer.error);
-  };
-
-  const saveSettings = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    void act('settings', {
-      joinSeconds: Number(form.get('joinSeconds')),
-      voteSeconds: Number(form.get('voteSeconds')),
-      graceSeconds: Number(form.get('graceSeconds')),
-      pointsToWin: Number(form.get('pointsToWin')),
-      auto: form.get('auto') === 'on',
-    });
-  };
-
-  const say = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    void act('sim-say', { name: form.get('name'), side: form.get('side'), text: form.get('text') });
-  };
-
-  if (!state) return <p role="status">Connecting…</p>;
-  if (state.game !== 'rps') {
-    return (
-      <main>
-        <h1>streamDaddy: rock paper scissors</h1>
-        <p>Trapdoors is the selected game. <a href="/dashboard">Open its dashboard</a>, or switch.</p>
-        <button type="button" onClick={() => void act('settings', { game: 'rps' })}>Switch to rock paper scissors</button>
-        <p role="alert">{error}</p>
-      </main>
-    );
-  }
-
-  const { phase, settings, endsAt } = state;
-  const left = endsAt === null ? '' : clock(endsAt - now);
-  const names: Names = sideNames(state);
-  const isAgainstStreamer = state.sides.includes(STREAMER);
-  // Fake chatters stand in for the chats of the match that is on, or for either chat when none is.
-  const fakeSides: Side[] = phase === 'idle' ? CHATS : chatsOf(state);
-  const connected = CHATS.filter((chat) => state.chats.some(({ platform, status }) => platform === chat && status === 'connected'));
-  const chatNames: Names = sideNames({ phase, sides: CHATS, result: null });
-  // A chat that is set up and not connected: the streamer should know before a match, and during one.
-  const troubled = state.chats.filter(({ platform, status }) => platform in chatNames && status === 'error');
   return (
-    <main>
-      <h1>streamDaddy: rock paper scissors</h1>
-      <p role="status">{isLive ? 'Live' : 'Connection lost. Reconnecting…'}</p>
-
-      <h2>Match</h2>
-      <div id="match" role="status">
-        {matchLines(state, left).map((line) => <p key={line}>{line}</p>)}
-      </div>
-      <p>
-        <button type="button" disabled={phase !== 'idle' && phase !== 'finished'} onClick={() => void act('open', { versus })}>{phase === 'finished' ? 'Rematch' : 'Open match'}</button>{' '}
-        <button type="button" disabled={phase !== 'joining'} onClick={() => void act('start')}>Start now</button>{' '}
-        <button type="button" disabled={phase === 'idle'} onClick={() => void act('end')}>End match</button>
-      </p>
-      <p>
-        <label>Kind of match{' '}
-          <select value={versus} onChange={(event) => setVersus(event.target.value)}>
-            {VERSUS.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
-          </select>
-        </label>
-      </p>
-      <p>
-        Connected chats: {connected.length ? connected.map((chat) => chatNames[chat]).join(', ') : 'none'}.
-        With one chat connected when the match opens, that chat plays against you. With both, or none, the two chats play each other.
-        The kind is fixed for the whole match.
-      </p>
-      {troubled.map(({ platform, detail }) => <p key={platform} role="status">{chatNames[platform]} is not connected: {detail ?? 'no reason given.'}</p>)}
-      {state.youtubeNote && <p>{state.youtubeNote}</p>}
-      {state.youtubeWarning && <p role="alert"><strong>Warning: {state.youtubeWarning}</strong></p>}
-      <p role="alert">{error}</p>
-
-      {/* A round played again because a chat dropped goes from the lock straight to a vote, with no pick. The key forgets "picked". */}
-      {isAgainstStreamer && <Pick key={state.notice ?? ''} canPick={phase === 'vote' || phase === 'lock'} onError={setError} />}
-
-      <h2>What viewers see</h2>
-      <p>
-        The overlay, as it is on stream now. In OBS the pages are the same addresses as for Trapdoors:{' '}
-        <code>{location.origin}/full</code> at 1920 by 1080 and <code>{location.origin}/overlay</code> at 400 by 300.
-      </p>
-      <div className="rps-preview"><Stage match={state} now={now} view="overlay" /></div>
-
-      <h2>The split</h2>
-      <p>Votes are private until the reveal. If this page can be seen on stream, keep the split hidden: it tells the other chat what to throw.</p>
-      {isAgainstStreamer && <p>You are playing this match. The split shows you what the chat is throwing. It never shows your pick.</p>}
-      <p><button type="button" aria-pressed={isSplitShown} onClick={() => setIsSplitShown((shown) => !shown)}>{isSplitShown ? 'Hide the split' : 'Show the split'}</button></p>
-      {isSplitShown && (
+    <Card title="The split">
+      <Hint>
+        Votes are private until the reveal. If this page can be seen on stream, keep the split hidden: it tells the other chat what to throw.
+        {match.sides.includes(STREAMER) && ' You are playing this match. The split shows you what the chat is throwing. It never shows your pick.'}
+      </Hint>
+      <Row><Button aria-pressed={isShown} onClick={() => setIsShown((shown) => !shown)}>{isShown ? 'Hide the split' : 'Show the split'}</Button></Row>
+      {isShown && (
         <div role="status">
-          {split
-            ? chatsOf(state).map((side) => <p key={side}>{names[side]}: {votesText(split[side] ?? { rock: 0, paper: 0, scissors: 0 })}.</p>)
-            : <p>Asking…</p>}
+          {split ? chatsOf(match).map((side) => <p key={side}>{names[side]}: {votesText(split[side] ?? NO_VOTES)}.</p>) : <p>Asking…</p>}
         </div>
       )}
-
-      <h2>Fake chatters</h2>
-      <p>
-        {fakeSides.map((side) => (
-          <button key={side} type="button" onClick={() => void act('sim-join', { count: FAKES_PER_PRESS, side })}>
-            Add {FAKES_PER_PRESS} to {sideNames({ phase, sides: [side], result: null })[side]}
-          </button>
-        ))}{' '}
-        <button type="button" onClick={() => void act('sim-vote')}>Fake votes</button>
-      </p>
-      <form onSubmit={say}>
-        <label>Name <input name="name" maxLength={60} defaultValue="Tester" /></label>{' '}
-        <label>Side <select name="side">{fakeSides.map((side) => <option key={side} value={side}>{sideNames({ phase, sides: [side], result: null })[side]}</option>)}</select></label>{' '}
-        <label>Message <input name="text" maxLength={200} defaultValue="!join" /></label>{' '}
-        <button type="submit">Say it</button>
-      </form>
-
-      <h2>Settings</h2>
-      {/* The key resets the form when the saved settings change, and only then. */}
-      <form key={JSON.stringify(settings)} onSubmit={saveSettings}>
-        <label>Join countdown, seconds <input name="joinSeconds" type="number" min={5} max={600} defaultValue={settings.joinSeconds} /></label>{' '}
-        <label>Vote time, seconds <input name="voteSeconds" type="number" min={10} max={60} defaultValue={settings.voteSeconds} /></label>{' '}
-        <label>Grace for stream delay, seconds <input name="graceSeconds" type="number" min={0} max={30} defaultValue={settings.graceSeconds} /></label>{' '}
-        <label>Points to win, from the next match{' '}
-          <select name="pointsToWin" defaultValue={settings.pointsToWin}>
-            <option value={1}>1 (one round)</option>
-            <option value={2}>2 (best of three)</option>
-            <option value={3}>3 (best of five)</option>
-          </select>
-        </label>{' '}
-        <label><input name="auto" type="checkbox" defaultChecked={settings.auto} /> Auto rematch</label>{' '}
-        <button type="submit">Save</button>
-      </form>
-
-      <h2>Game</h2>
-      <p><button type="button" disabled={phase !== 'idle'} onClick={() => void act('settings', { game: 'trapdoors' })}>Switch to Trapdoors</button></p>
-    </main>
+      <ErrorLine>{error}</ErrorLine>
+    </Card>
   );
 }
 
-const root = document.getElementById('root');
-if (root) createRoot(root).render(<StrictMode><App /></StrictMode>);
+function Testing({ match }: { match: Match }) {
+  const { act, error } = useAction();
+  // Fake chatters stand in for the chats of the match that is on, or for either chat when none is.
+  const sides: Side[] = match.phase === 'idle' ? CHATS : chatsOf(match);
+  const names: Names = sideNames({ phase: match.phase, sides, result: null });
+  const say = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void act('sim-say', Object.fromEntries(new FormData(event.currentTarget)));
+  };
+  return (
+    <TestingCard hint="For trying the game with no accounts. A fake chatter is put on a side and joins while joining is open. Fake votes makes each of them type a hand.">
+      <Row>
+        {sides.map((side) => <Button key={side} onClick={() => void act('sim-join', { count: FAKES_PER_PRESS, side })}>Add {FAKES_PER_PRESS} to {names[side]}</Button>)}
+        <Button onClick={() => void act('sim-vote')}>Fake votes</Button>
+      </Row>
+      <form onSubmit={say}>
+        <Row>
+          <Field label="Name" name="name" maxLength={60} defaultValue="Tester" />
+          <Select label="Side" name="side" options={sides.map((side) => [side, names[side]] as const)} />
+          <Field label="Message" name="text" maxLength={200} defaultValue="!join" />
+          <Button type="submit">Send as chatter</Button>
+        </Row>
+      </form>
+      <ErrorLine>{error}</ErrorLine>
+    </TestingCard>
+  );
+}
+
+function Dashboard() {
+  const { state, isLive, now } = useLive<ServerState>();
+  const match = state?.game === 'rps' ? state : null;
+  return (
+    <Page game={GAMES.rps.title} isLive={isLive} isLoaded={state !== null}>
+      {state?.game === 'trapdoors' && <OtherGameCard game="rps" state={state} />}
+      {match && <MatchCard match={match} now={now} />}
+      {/* A round played again because a chat dropped goes from the lock straight to a vote, with no pick. The key forgets "picked". */}
+      {match?.sides.includes(STREAMER) && <Pick key={match.notice ?? ''} canPick={match.phase === 'vote' || match.phase === 'lock'} />}
+      {state && <Connections state={state} />}
+      {match && (
+        <>
+          <MatchSettings settings={match.settings} />
+          <Card title="What viewers see">
+            <Hint>The overlay, as it is on stream now. It is empty between matches.</Hint>
+            <div className="rps-preview"><Stage match={match} now={now} view="overlay" /></div>
+          </Card>
+          <SplitCard match={match} />
+          <ObsCard />
+          <Testing match={match} />
+        </>
+      )}
+    </Page>
+  );
+}
+
+render(<Dashboard />);
