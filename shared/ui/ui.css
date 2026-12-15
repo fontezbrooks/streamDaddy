@@ -1,0 +1,71 @@
+/* The components of the home page and the dashboards. Every colour, space, size and radius is a token. */
+@import './tokens.css';
+@import './player-chip.css';
+
+* { box-sizing: border-box; }
+html { background: var(--night); }
+body { margin: 0 auto; max-width: 880px; padding: var(--space-5); background: var(--night); color: var(--ink); font-family: var(--font); line-height: 1.5; }
+h1, h2, h3, p, ul, ol { margin: 0; }
+ul { padding: 0; list-style: none; }
+a { color: var(--gold); }
+code { font-family: var(--font-code); font-size: var(--text-small); overflow-wrap: anywhere; }
+:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+
+/* --- page frame --- */
+.ui-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-4); margin-bottom: var(--space-4); }
+.ui-header h1 { font-size: var(--text-page); margin-right: auto; }
+.ui-header h1 small { font-size: 1rem; color: var(--hot); letter-spacing: 0.15em; text-transform: uppercase; }
+.ui-live { color: var(--bad); font-weight: 700; }
+.ui-live.is-live { color: var(--ok); }
+
+/* --- card --- */
+.ui-card { background: var(--card); border: 1px solid var(--plank-edge); border-radius: var(--radius); padding: var(--space-4); margin-bottom: var(--space-4); }
+.ui-card > h2 { font-size: var(--text-title); margin-bottom: var(--space-2); }
+.ui-card h3 { font-size: 1rem; }
+.ui-part { margin-top: var(--space-3); }
+.ui-part + .ui-part { border-top: 1px solid var(--plank-edge); margin-top: var(--space-4); padding-top: var(--space-4); }
+
+/* --- text --- */
+.ui-status { font-size: var(--text-strong); font-weight: 700; margin-bottom: var(--space-3); overflow-wrap: anywhere; }
+.ui-status.is-ok { color: var(--ok); }
+.ui-status.is-bad { color: var(--bad); }
+.ui-hint { color: var(--muted); font-size: var(--text-hint); overflow-wrap: anywhere; }
+.ui-warning { color: var(--gold); font-weight: 700; margin: var(--space-2) 0; }
+.ui-error { color: var(--bad); font-weight: 700; margin: var(--space-2) 0; }
+.ui-error:empty { margin: 0; }
+.ui-timer { font-size: var(--text-strong); font-weight: 800; font-variant-numeric: tabular-nums; color: var(--gold); margin-bottom: var(--space-3); }
+.ui-steps { margin: 0 0 var(--space-2); padding-left: 1.4em; }
+.ui-steps li { margin: var(--space-1) 0; }
+.ui-code { display: inline-block; font-family: var(--font-code); font-size: var(--text-code); letter-spacing: 0.15em; color: var(--gold); padding: 0 0.3em; }
+
+/* --- buttons and fields --- */
+.ui-row { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: end; margin: var(--space-2) 0; }
+.ui-button { font: inherit; font-weight: 700; padding: 9px var(--space-4); border-radius: var(--radius-small); border: 1px solid var(--plank-edge); background: var(--plank); color: var(--ink); cursor: pointer; }
+.ui-button.is-primary { background: var(--gold); border-color: var(--gold); color: var(--gold-ink); }
+.ui-button.is-danger { border-color: var(--bad); color: var(--bad); }
+.ui-button:disabled { opacity: 0.4; cursor: not-allowed; }
+.ui-field { display: grid; gap: 2px; font-size: var(--text-small); color: var(--muted); min-width: 0; max-width: 100%; }
+.ui-field input, .ui-field select { font: inherit; padding: var(--space-2) var(--space-3); border-radius: var(--radius-small); border: 1px solid var(--plank-edge); background: var(--night); color: var(--ink); max-width: 100%; }
+.ui-field input[type='number'] { width: 6em; }
+.ui-field.is-wide { flex: 1 1 20em; }
+.ui-field.is-wide input { width: 100%; }
+.ui-check { display: flex; align-items: center; gap: var(--space-2); }
+
+/* --- players --- */
+.ui-players { display: grid; grid-template-columns: repeat(auto-fill, minmax(11em, 1fr)); gap: var(--space-2); }
+
+/* --- the home page's game cards --- */
+.ui-section-title { font-size: var(--text-title); margin-bottom: var(--space-2); }
+.ui-games { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18em), 1fr)); gap: var(--space-4); margin-bottom: var(--space-4); }
+.ui-game { position: relative; display: flex; flex-direction: column; align-items: start; gap: var(--space-2); padding: var(--space-4); background: var(--card); border: 2px solid var(--plank-edge); border-radius: var(--radius); }
+.ui-game:hover { border-color: var(--gold); }
+.ui-game h3 { font-size: var(--text-title); }
+.ui-game > p { flex: 1; }
+/* The whole card can be clicked. */
+.ui-game .ui-button::after { content: ''; position: absolute; inset: 0; }
+.ui-game-picture { display: grid; align-content: center; width: 100%; height: 11em; padding: var(--space-4); overflow: hidden; border-radius: var(--radius-small); background: radial-gradient(circle at 50% 0, var(--night-glow), var(--night) 60%); }
+
+@media (max-width: 480px) {
+  body { padding: var(--space-4) var(--space-3); }
+  .ui-header h1 { font-size: var(--text-title); }
+}

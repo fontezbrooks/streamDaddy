@@ -1,4 +1,5 @@
 // What the pages work out from the public state. No React here, so `npm test` can run it with nothing installed.
+export { clock } from '../../../../shared/ui/words.js';
 
 /** How many times the fists pump during the lock. The same every round. */
 export const PUMPS = 3;
@@ -43,15 +44,6 @@ export function pickNote(match, side) {
   if (side !== STREAMER || !result) return null;
   if (result.house) return 'No pick in time: the house picked';
   return result.hands[side] ? 'The streamer picked' : 'No pick';
-}
-
-/**
- * @param {number} ms time left
- * @returns {string} minutes and seconds, rounded up, never below zero
- */
-export function clock(ms) {
-  const seconds = Math.max(0, Math.ceil(ms / 1000));
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
 /**

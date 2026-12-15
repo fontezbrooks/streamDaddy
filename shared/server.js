@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { readFile, writeFile, rename } from 'node:fs/promises';
+import { writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createGame, checkSettings, MIN_ROUND_MS, WINNER_PAUSE_MS } from '../games/trapdoors/game.js';
@@ -10,6 +10,8 @@ import { createSimulator } from './adapters/simulator.js';
 import { createTwitchAdapter } from './adapters/twitch.js';
 import { createYouTubeAdapter, quotaHours, unitsFor, LAST_WAIT_SECONDS, DAILY_QUOTA_UNITS } from './adapters/youtube.js';
 import { createTwitchAuth, moveSavedSignIn, userSettingsDir } from './twitch-auth.js';
+import { createPages } from './pages.js';
+import { isVideoId, parseYouTubeLink } from './youtube-link.js';
 
 const HOST = '127.0.0.1';
 const DEFAULT_PORT = 4747;
@@ -18,18 +20,9 @@ const MAX_BODY_BYTES = 10_000;
 const MAX_SIM_JOIN = 50;
 const MAX_SIM_FIELD = 300;
 const SSE_RETRY_MS = 2_000;
-const TOKEN_PLACEHOLDER = '__CONTROL_TOKEN__';
 // The repo root, one folder up. A streamer's saved settings and older sign-in file are there and must stay there.
 const REPO_ROOT = new URL('../', import.meta.url);
-const PUBLIC_DIR = new URL('games/trapdoors/public/', REPO_ROOT);
-// Rock paper scissors' pages are React, built by bun into this folder. Trapdoors needs none of it.
-const RPS_DIR = new URL('games/rock-paper-scissors/web/dist/', REPO_ROOT);
-const RPS_ASSET = /^\/rps\/assets\/([\w-]+\.(js|css))$/;
-const ASSET_TYPES = { js: 'text/javascript', css: 'text/css' };
-// The addresses a streamer put in OBS. They show the selected game's page, so they never have to change.
-const STAGE_PATHS = ['/full', '/overlay'];
 const NOT_RPS = 'Rock paper scissors is not the selected game.';
-const RPS_NOT_BUILT = 'The rock paper scissors page is not built yet. In the top folder of the repo run: bun install, then bun run build.';
 /** The Game setting. The server names each game it runs; there is no plugin system. */
 const GAME_NAMES = ['trapdoors', 'rps'];
 /** What Open match may be asked for. `auto` goes by the connected chats; the other two are there so fake chatters can play both kinds of match. */
@@ -50,17 +43,10 @@ const LISTEN_PHASES = ['joining', 'vote', 'lock'];
 // The longest the reveal waits for late messages after the lock. What takes longer is given up on.
 const LAST_READ_MS = 10_000;
 const TWITCH_NOT_SET_UP = 'Twitch sign-in is not set up. Add TWITCH_CLIENT_ID to the .env file and restart.';
+const NO_YOUTUBE_KEY = 'YouTube needs an API key first. Add it as YOUTUBE_API_KEY to the .env file and restart.';
 const NOT_SAVED = 'Changed, but it could not be saved on this computer, so it will be forgotten at the next restart.';
 // A stream longer than this is unusual; warn when YouTube's free quota would run out sooner.
 const LONG_STREAM_HOURS = 8;
-const FILES = {
-  '/': ['dashboard.html', 'text/html'],
-  '/dashboard': ['dashboard.html', 'text/html'],
-  '/full': ['full.html', 'text/html'],
-  '/overlay': ['overlay.html', 'text/html'],
-  '/client.js': ['client.js', 'text/javascript'],
-  '/style.css': ['style.css', 'text/css'],
-};
 const SECURITY_HEADERS = {
   'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
@@ -102,14 +88,14 @@ const field = (value) => (typeof value === 'string' ? value.slice(0, MAX_SIM_FIE
 const sideOk = (side) => side === undefined || SIDES.includes(side);
 
 // Saved settings win over the starting values. A missing, damaged or tampered file is ignored.
-// The file is Trapdoors' settings, as before there were two games, plus `game` and `rps`.
+// The file is Trapdoors' settings, as before there were two games, plus `game`, `rps` and the YouTube stream's video id.
 function savedSettings(file) {
-  const nothing = { game: GAME_NAMES[0], trapdoors: {}, rps: {} };
+  const nothing = { game: GAME_NAMES[0], trapdoors: {}, rps: {}, videoId: null };
   if (!file) return nothing;
   try {
-    const { game = GAME_NAMES[0], rps = {}, ...trapdoors } = JSON.parse(readFileSync(file, 'utf8'));
+    const { game = GAME_NAMES[0], rps = {}, youtubeVideoId, ...trapdoors } = JSON.parse(readFileSync(file, 'utf8'));
     const good = GAME_NAMES.includes(game) && checkSettings(trapdoors).ok && checkRpsSettings(rps).ok;
-    return good ? { game, trapdoors, rps } : nothing;
+    return good ? { game, trapdoors, rps, videoId: isVideoId(youtubeVideoId) ? youtubeVideoId : null } : nothing;
   } catch {
     return nothing;
   }
@@ -124,7 +110,7 @@ async function writeWhole(file, text) {
 // Auto rounds reopen joining again and again, and YouTube chat costs quota while joining is open.
 // Worked out for the shortest round, which is the costly case.
 function youtubeWarning(settings, chats, quota) {
-  const inUse = chats.some((chat) => chat.platform === 'youtube' && chat.detail !== 'not configured');
+  const inUse = chats.some((chat) => chat.platform === 'youtube' && chat.status !== 'off');
   if (!inUse || !settings.auto) return null;
   const shortestRound = Math.min(settings.roundSeconds, MIN_ROUND_MS / 1000);
   const hours = quotaHours(settings.joinSeconds, settings.joinSeconds + shortestRound + WINNER_PAUSE_MS / 1000, quota?.readMs);
@@ -173,17 +159,23 @@ function rpsQuota(settings, quota) {
  *   twitch?: {auth: ReturnType<typeof createTwitchAuth>, adapter?: import('./adapters/simulator.js').ChatAdapter}}} [options]
  *   settings are Trapdoors' starting values; settingsFile, when given, is where the dashboard's changes are kept.
  *   twitch.auth is the Connect Twitch sign-in; twitch.adapter is the chat adapter it switches on and off.
- *   rpsDir is the folder of rock paper scissors' built pages (tests).
+ *   The youtube adapter among the adapters is told the stream's video id here: the saved one, then what is pasted on a page.
+ *   pagesDir is the folder of the built pages (tests).
  *   lastReadMs is the longest the reveal waits for late messages after the lock (tests).
  */
-export function createApp({ token = randomBytes(24).toString('hex'), seed, settings, settingsFile, adapters = [], twitch, rpsDir = RPS_DIR, lastReadMs = LAST_READ_MS } = {}) {
-  const rpsFiles = rpsDir instanceof URL ? rpsDir : pathToFileURL(`${rpsDir}/`);
+export function createApp({ token = randomBytes(24).toString('hex'), seed, settings, settingsFile, adapters = [], twitch, pagesDir, lastReadMs = LAST_READ_MS } = {}) {
+  const pages = createPages({ token, builtDir: pagesDir && pathToFileURL(`${pagesDir}/`) });
   const saved = savedSettings(settingsFile);
   const games = { trapdoors: createGame({ seed, ...settings, ...saved.trapdoors }), rps: createRps({ seed, ...saved.rps }) };
   /** The Game setting: the one game that hears chat, runs on the clock and is sent to the pages. */
   let active = saved.game;
   const simulator = createSimulator();
   const allAdapters = [simulator, ...adapters];
+  /** Only there when there is an API key. */
+  const youtube = allAdapters.find((adapter) => adapter.platform === 'youtube');
+  if (saved.videoId) youtube?.setVideo?.(saved.videoId);
+  /** The stream whose chat is read. Kept in the settings file, also while there is no key. */
+  let videoId = saved.videoId ?? youtube?.video ?? null;
   const bootId = randomUUID();
   const clients = new Set();
   let chats = [
@@ -209,13 +201,14 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
   // `now` lets a page count down without trusting its own clock.
   // The quota figures hold no key and nothing about a vote: they come from the settings and a count of reads.
   const youtubeQuota = () => {
-    const quota = allAdapters.find((adapter) => adapter.platform === 'youtube')?.quota?.();
+    const quota = chatOf('youtube').status === 'off' ? undefined : youtube?.quota?.();
     return active === 'trapdoors'
       ? { youtubeNote: null, youtubeWarning: youtubeWarning(games.trapdoors.state.settings, chats, quota) }
       : rpsQuota(games.rps.state.settings, quota);
   };
   const snapshot = () => JSON.stringify({
-    game: active, ...games[active].state, chats, twitch: twitch?.auth.state, ...youtubeQuota(), bootId, now: Date.now(),
+    game: active, ...games[active].state, isOn: isOn(), chats, realChats: realChats(), twitch: twitch?.auth.state,
+    youtube: { hasKey: Boolean(youtube), videoId }, ...youtubeQuota(), bootId, now: Date.now(),
   });
   const broadcast = () => {
     const frame = `data: ${snapshot()}\n\n`;
@@ -225,7 +218,7 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
   // One write at a time, so the file ends up with the newest settings.
   const save = () => {
     if (!settingsFile) return;
-    const content = () => JSON.stringify({ ...keptSettings.trapdoors, game: active, rps: keptSettings.rps });
+    const content = () => JSON.stringify({ ...keptSettings.trapdoors, game: active, rps: keptSettings.rps, ...(videoId && { youtubeVideoId: videoId }) });
     saving = saving.then(() => writeWhole(settingsFile, content())).then(() => true, () => false);
   };
 
@@ -250,13 +243,26 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
     broadcast();
   });
 
-  const connectedChats = () => SIDES.filter((side) => chats.some((chat) => chat.platform === side && chat.status === 'connected'));
+  const chatOf = (platform) => chats.find((chat) => chat.platform === platform);
+  const connectedChats = () => SIDES.filter((side) => chatOf(side).status === 'connected');
+  /** A round or match that choosing the other game would cut short. One that is over is not, unless auto opens the next. */
+  const isOn = () => {
+    const { phase, endsAt, reopenAt } = games[active].state;
+    return phase === 'finished' ? Boolean(endsAt ?? reopenAt) : phase !== 'idle';
+  };
+  /** The real chats in the round or match that is on, also when they have dropped since. */
+  const realChats = () => {
+    const { phase, sides } = games[active].state;
+    return phase === 'idle' ? [] : SIDES.filter((side) => inMatch.has(side) && (!sides || sides.includes(side)));
+  };
   /** The chats that were connected in this match and are not now. */
   const droppedChats = () => [...inMatch].filter((side) => !connectedChats().includes(side));
 
   const setChatStatus = (platform, status) => {
     chats = chats.map((chat) => (chat.platform === platform ? { platform, ...status } : chat));
-    if (status.status === 'connected' && SIDES.includes(platform)) inMatch.add(platform);
+    // A Trapdoors round takes its players while joining is open, and nobody after that.
+    const isTooLate = active === 'trapdoors' && games.trapdoors.state.phase !== 'joining';
+    if (status.status === 'connected' && SIDES.includes(platform) && !isTooLate) inMatch.add(platform);
     broadcast();
   };
 
@@ -308,7 +314,24 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
     return connected.length === 1 ? connected[0] : SIDES[0];
   };
 
+  const watch = async (id) => {
+    if (!youtube) return { ok: false, error: NO_YOUTUBE_KEY };
+    videoId = id;
+    youtube.setVideo(id);
+    save();
+    startAdapter(youtube);
+    broadcast();
+    return await saving ? { ok: true } : { ok: false, error: NOT_SAVED };
+  };
+
   const actions = {
+    // The link of the live stream, pasted on a page. Sent again, it looks for the chat again.
+    'youtube-link': ({ link }) => {
+      if (!youtube) return { ok: false, error: NO_YOUTUBE_KEY };
+      const parsed = parseYouTubeLink(link);
+      return parsed.ok ? watch(parsed.videoId) : parsed;
+    },
+    'youtube-disconnect': () => watch(null),
     'twitch-connect': () => twitch?.auth.connect() ?? { ok: false, error: TWITCH_NOT_SET_UP },
     'twitch-disconnect': () => twitch?.auth.disconnect() ?? { ok: false, error: TWITCH_NOT_SET_UP },
     open: ({ versus = VERSUS[0] }) => {
@@ -317,13 +340,15 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
     },
     start: () => games[active].startRound(Date.now()),
     end: () => games[active].endRound(),
-    // `game` picks the game; every other value is a setting of that game.
-    settings: async ({ game: wanted = active, ...patch }) => {
+    // `game` picks the game, and `end: true` with it ends what is on in the other one: the page asks the streamer first.
+    // Every other value is a setting of that game.
+    settings: async ({ game: wanted = active, end = false, ...patch }) => {
       if (!GAME_NAMES.includes(wanted)) return { ok: false, error: `The game must be one of: ${GAME_NAMES.join(', ')}.` };
-      if (wanted !== active && games[active].state.phase !== 'idle') return { ok: false, error: 'End the match or round before changing the game.' };
+      if (wanted !== active && isOn() && end !== true) return { ok: false, error: 'End the match or round before changing the game.' };
       const result = games[wanted].setSettings(patch, Date.now());
       if (!result.ok) return result;
       if (wanted !== active) {
+        if (games[active].state.phase !== 'idle') games[active].endRound();
         active = wanted;
         save();
         broadcast();
@@ -386,34 +411,10 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
     req.on('close', () => clients.delete(res));
   }
 
-  /** One of rock paper scissors' built files, or null when it is not there. */
-  const rpsFile = (name) => readFile(new URL(name, rpsFiles), 'utf8').catch((error) => {
-    if (error.code !== 'ENOENT') throw error;
-    return null;
-  });
-
-  async function handleRpsFile(res, asset) {
-    const content = await rpsFile(asset ? `assets/${asset[1]}` : 'index.html');
-    if (content === null) throw new HttpError(404, asset ? 'Not found.' : RPS_NOT_BUILT);
-    // The page is a dashboard, so it carries the control token, like Trapdoors' dashboard.
-    const body = asset ? content : content.replaceAll(TOKEN_PLACEHOLDER, token);
-    send(res, 200, body, { 'Content-Type': `${asset ? ASSET_TYPES[asset[2]] : 'text/html'}; charset=utf-8` });
-  }
-
   async function handleFile(res, path) {
-    const asset = RPS_ASSET.exec(path);
-    if (path === '/rps' || asset) return handleRpsFile(res, asset);
-    if (active === 'rps' && STAGE_PATHS.includes(path)) {
-      // Sent as it is: a page shown on stream never gets the control token.
-      const stage = await rpsFile('stage.html');
-      if (stage !== null) return send(res, 200, stage, { 'Content-Type': 'text/html; charset=utf-8' });
-      // Not built: the Trapdoors page below answers instead, and shows nothing while another game is selected.
-    }
-    if (!Object.hasOwn(FILES, path)) throw new HttpError(404, 'Not found.');
-    const [name, type] = FILES[path];
-    const content = await readFile(new URL(name, PUBLIC_DIR), 'utf8');
-    const body = name === 'dashboard.html' ? content.replaceAll(TOKEN_PLACEHOLDER, token) : content;
-    send(res, 200, body, { 'Content-Type': `${type}; charset=utf-8` });
+    const page = await pages.read(path, active);
+    if (page.error) throw new HttpError(404, page.error);
+    send(res, 200, page.body, { 'Content-Type': page.type });
   }
 
   async function route(req, res) {
@@ -472,12 +473,10 @@ async function twitchFromEnv(env) {
   return { auth, adapter: createTwitchAdapter({ accessToken: env.TWITCH_ACCESS_TOKEN, tokens, channel: env.TWITCH_CHANNEL }) };
 }
 
+// The key is set once, in .env. The stream is new every time, so its link is pasted on a page.
 function adaptersFromEnv(env) {
-  const adapters = [];
-  if (env.YOUTUBE_API_KEY && env.YOUTUBE_VIDEO_ID) {
-    adapters.push(createYouTubeAdapter({ apiKey: env.YOUTUBE_API_KEY, videoId: env.YOUTUBE_VIDEO_ID }, { quotaFile: YOUTUBE_QUOTA_FILE }));
-  }
-  return adapters;
+  const apiKey = env.YOUTUBE_API_KEY?.trim();
+  return apiKey ? [createYouTubeAdapter({ apiKey }, { quotaFile: YOUTUBE_QUOTA_FILE })] : [];
 }
 
 const optionalInt = (value, name) => {
@@ -487,7 +486,8 @@ const optionalInt = (value, name) => {
   return number;
 };
 
-async function main() {
+/** Starts the game as the streamer runs it: settings from .env, the saved Twitch sign-in, the real chats. */
+export async function main() {
   try { process.loadEnvFile(); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   const { env } = process;
   const twitch = await twitchFromEnv(env);
@@ -503,7 +503,7 @@ async function main() {
   });
   await app.listen(optionalInt(env.PORT, 'PORT') ?? DEFAULT_PORT);
   const base = `http://${HOST}:${app.port}`;
-  process.stdout.write(`streamDaddy is running.\n  Dashboard: ${base}/dashboard\n  Full view: ${base}/full\n  Overlay:   ${base}/overlay\n`);
+  process.stdout.write(`streamDaddy is running. Open this in your browser:\n  ${base}/\nFor OBS:\n  Full view: ${base}/full\n  Overlay:   ${base}/overlay\n`);
 }
 
 if (import.meta.main) {

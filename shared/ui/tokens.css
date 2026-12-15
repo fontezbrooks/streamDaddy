@@ -1,0 +1,48 @@
+/* The look of streamDaddy, in one place. The home page, both dashboards and the pages shown on stream take their
+   colours from here: change a value and every page follows. Plain custom properties only, because the browser
+   inside OBS can be an old one. */
+:root {
+  /* colours */
+  --ink: #f6f2ff;
+  --muted: #b3a8cf;
+  --night: #15101f;
+  --night-glow: #2a1c47;
+  --night-glass: #15101fe6;
+  --card: #1e1730;
+  --plank: #2b2140;
+  --plank-edge: #45346a;
+  --gold: #ffc53d;
+  --gold-ink: #251a00;
+  --gold-deep: #5a4410;
+  --hot: #ff5d8f;
+  --ok: #56d39b;
+  --bad: #ff7a7a;
+  /* the sides of a match, and the small tags on a player */
+  --twitch: #9146ff;
+  --youtube: #ff0033;
+  --streamer: #008573;
+  --twitch-soft: #c9a6ff;
+  --youtube-soft: #ff9a9a;
+
+  /* spacing */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 10px;
+  --space-4: 16px;
+  --space-5: 24px;
+
+  /* type */
+  --font: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-code: ui-monospace, Menlo, Consolas, monospace;
+  --text-small: 0.85rem;
+  --text-hint: 0.9rem;
+  --text-strong: 1.15rem;
+  --text-title: 1.3rem;
+  --text-code: 1.6rem;
+  --text-page: 2rem;
+
+  /* radius */
+  --radius-small: 8px;
+  --radius: 12px;
+  --radius-pill: 999px;
+}
