@@ -1,6 +1,6 @@
 # Rock paper scissors: Twitch chat against YouTube chat
 
-A spec, written 14 December 2026. [Build steps](#build-steps) 1 and 2 are built; the rest is not. Platform facts were checked that day against the numbered [sources](#sources). What I could not confirm is marked **not confirmed**.
+A spec, written 14 December 2026. [Build steps](#build-steps) 1, 2 and 3 are built; the rest is not. Platform facts were checked that day against the numbered [sources](#sources). What I could not confirm is marked **not confirmed**.
 
 Fontez answered the open questions the same day. His answers are in [Decisions](#decisions-14-december-2026) and the rest of the spec follows them. What comes after this proof of concept is in [Next phase](#next-phase-votes-nobody-can-read).
 
@@ -215,7 +215,7 @@ One pull request each.
 
 1. **The repo layout** above. No behaviour change, no rock paper scissors code.
 2. **The rules, playable with fake chatters.** `rps.js` with tests, the Game setting, simulator sides and fake votes, the public state without the split and the test that proves it, and a bare React dashboard page that runs a whole match and shows the result as text.
-3. **The overlay and full view:** drawn hands, clock, lock, reveal, match over.
+3. **The overlay and full view:** drawn hands, clock, lock, reveal, match over. Also the request for the split and the dashboard's **Show the split**. Built.
 4. **Chat against the streamer.** After this you can play with one chat.
 5. **Real YouTube chat,** straight after, because you stream to both at once (decision 2): listening during votes, the read after the lock, the disconnect rule, the quota warning. After this the first live test is the real game, Twitch against YouTube.
 6. **Best of three, clutch pick, streak.** Comeback rule and taunt can follow.
@@ -236,9 +236,31 @@ While building step 2:
 - **A third draw** gives nobody the point. With one point to win, that ends the match with no winner.
 - **A void round** is replayed with the full vote time. The second void round in a row ends the match.
 - **The server's state is the public state.** The votes are kept apart from it, inside the rules, and reach it in one step at the reveal. A changed vote sends no message at all. The state holds a count of who joined and the newest five names per side, not a list of everyone.
-- **Not built yet: the request for the split and the Show the split button.** Nothing in step 2 needs them, and until they exist no request at all returns the split before the reveal.
+- **The request for the split and the Show the split button** were left for step 3.
 - **Fake chatters** carry a side. Only the simulator may say which side a chatter is on; for a real chatter the side is the platform.
 - **YouTube chat is still only read while joining is open,** so YouTube viewers can join but not vote until step 5. Twitch chat is always read.
+
+While building step 3:
+
+- **The addresses in OBS do not change.** `/full` and `/overlay` are answered with the selected game's page. A page that is open when the Game setting changes reloads itself, because the two games' pages are different files. The other way considered was one page holding both games; it would have put React into Trapdoors' plain pages.
+- **If rock paper scissors is selected but not built,** those two addresses answer with the Trapdoors pages, which show nothing while another game is selected. An error page inside an OBS source would be worse.
+- **One page is both views.** The full view and the overlay are one React component at two sizes; the address decides which. The dashboard shows the same component as a copy of the overlay.
+- **The split request is `POST /api/split`,** an action like the others: it needs the control token and must come from the dashboard's own address. It reads the votes and changes nothing, so the pages are sent nothing because of it. It is refused while Trapdoors is selected. After the reveal it returns the split that is public by then.
+- **Show the split asks once a second while it is on,** and not at all before the click or after it is hidden. It lives in the page's memory only.
+- **The test for the rule now also plays the round a third time,** asking for the split in every stage, and compares the whole public event stream with the first run. In every run and every stage it asks without the token and must be refused.
+- **The pages cannot leak what they are not sent,** and they also do not look: before the reveal the page draws the fist without reading any result, so a server bug that sent one early would still show two fists.
+- **The pump fills the lock:** three beats over the grace time, the same for both fists, timed from the server clock, so a page that loads midway joins in step. With a grace time of 0 there is no lock to see and no pump.
+- **The lock says "Locking in…" and "Last votes are still counted"** in place of the clock.
+- **The hands** are drawn from rounded bars, one set of three, with a white edge so they read on any background. The right side is the left drawing mirrored. At match over the winning hand is drawn in white on the winner's colour.
+- **The full view has the dark background Trapdoors' full view has; the overlay is transparent** with one dark panel, like Trapdoors' overlay.
+- **The joined count on the overlay** is two numbers; the newest names are on the full view only, as the stage table says.
+- **Voter counts are on the full view only.** The stage table gives the overlay fists, clock and how to vote, and there is no room for more at 400×300.
+- **Left out because they are step 6:** the score during a vote and at match over (with one point to win there is nothing to count yet), the clutch pick and the streak. The reveal does show each side's split and "The side was split".
+- **A replay** says "Draw. Replay 1 of 2" under the clock. A side that did not vote shows a faded fist at the reveal.
+- **Reduced motion** is followed on the dashboard, where the streamer's own setting should count. The pages in OBS keep the pump and the reveal: they are the show, and the setting of the streaming computer is not the viewers' setting.
+- **Styles are plain** (no container queries, no nesting): the browser inside OBS can be an old one. Sizes are a share of the frame's width, so a source of another size with the same shape scales.
+- **Side names are still fixed** as "Twitch chat" and "YouTube chat". The setting can come when someone needs it.
+- **Still not built:** sounds. The rule allows none that depend on the votes; step 3 has none at all.
 
 ## Decisions, 14 December 2026
 
