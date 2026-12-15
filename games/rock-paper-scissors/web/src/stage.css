@@ -1,0 +1,106 @@
+/* The full view and the overlay. Every size is in em, and 1em is a fixed share of the frame's width:
+   1/100 for the full view (19.2px at 1920), 1/25 for the overlay (16px at 400). Plain properties only,
+   because the browser inside OBS can be an old one. */
+.rps-page-full, .rps-page-overlay { margin: 0; overflow: hidden; }
+.rps-page-full { background: radial-gradient(circle at 50% 0, #2a1c47, #15101f 60%); min-height: 100vh; }
+.rps-page-overlay { background: transparent; }
+.rps-page-full .rps-stage { font-size: 1vw; width: 100vw; height: 100vh; }
+.rps-page-overlay .rps-stage { font-size: 4vw; width: 100vw; height: 75vw; }
+
+.rps-stage {
+  --rps-twitch: #9146ff;
+  --rps-youtube: #ff0033;
+  --rps-ink: #f6f2ff;
+  --rps-gold: #ffc53d;
+  box-sizing: border-box;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; font-weight: 700; line-height: 1.15;
+  color: var(--rps-ink); text-align: center; text-shadow: 0 0.06em 0.12em #000a;
+  overflow: hidden;
+}
+.rps-stage * { box-sizing: border-box; margin: 0; min-width: 0; }
+.rps-twitch { --rps-side: var(--rps-twitch); }
+.rps-youtube { --rps-side: var(--rps-youtube); }
+
+.rps-title { font-weight: 800; letter-spacing: 0.2em; text-transform: uppercase; color: var(--rps-gold); }
+.rps-clock { font-weight: 800; font-variant-numeric: tabular-nums; color: var(--rps-gold); }
+.rps-name { display: inline-block; padding: 0.15em 0.6em; border-radius: 0.5em; background: var(--rps-side); color: #fff; white-space: nowrap; }
+.rps-newest, .rps-headline, .rps-detail { overflow-wrap: anywhere; }
+
+/* --- the hands --- */
+.rps-hand { display: block; width: 100%; height: auto; overflow: visible; }
+.rps-mirrored { transform: scaleX(-1); }
+.rps-hand-edge { fill: #fff; stroke: #fff; stroke-width: 14; stroke-linejoin: round; }
+.rps-hand-fill { fill: var(--rps-side); stroke: #0000004d; stroke-width: 3; }
+.rps-no-hand { opacity: 0.25; }
+.rps-arena { display: flex; align-items: center; justify-content: space-between; width: 100%; }
+.rps-side { display: flex; flex-direction: column; align-items: center; }
+.rps-centre { flex: 1; }
+
+/* The lock: three pumps, the same for both fists and for every round. */
+.rps-stage[data-phase='lock'] .rps-hand-box { animation: rps-pump var(--rps-beat, 1s) ease-in-out var(--rps-delay, 0s) 3 both; }
+.rps-stage[data-phase='reveal'] .rps-hand-box { animation: rps-open 0.45s ease-out both; }
+.rps-stage[data-phase='reveal'] .rps-split { animation: rps-show 0.6s ease-out 2.5s both; }
+@keyframes rps-pump { 0%, 100% { transform: translateY(0); } 45% { transform: translateY(-22%); } }
+@keyframes rps-open { from { transform: scale(0.55); } to { transform: scale(1); } }
+@keyframes rps-show { from { opacity: 0; } to { opacity: 1; } }
+
+/* --- full view --- */
+.rps-full { padding: 3em 4em; }
+.rps-full .rps-title { font-size: 2em; margin-bottom: 0.6em; }
+.rps-full .rps-headline { font-size: 5em; }
+.rps-full .rps-detail { font-size: 2.8em; margin-top: 0.3em; }
+.rps-full .rps-arena .rps-headline { font-size: 4.4em; }
+.rps-full .rps-arena .rps-detail { font-size: 2.4em; }
+.rps-full .rps-clock { font-size: 9em; }
+.rps-full .rps-how { font-size: 3.2em; margin-top: 0.5em; }
+.rps-full .rps-name { font-size: 2.8em; }
+.rps-full .rps-side { width: 30em; }
+.rps-full .rps-hand-box { width: 26em; margin: 1em 0 0.5em; }
+.rps-full .rps-count, .rps-full .rps-split { font-size: 2.4em; min-height: 2.4em; }
+.rps-full .rps-teams { display: flex; justify-content: center; width: 100%; margin-top: 2em; }
+.rps-full .rps-team { width: 40em; padding: 0 2em; }
+.rps-full .rps-joined { font-size: 5em; margin: 0.2em 0; }
+.rps-full .rps-newest { font-size: 2.2em; min-height: 2.4em; }
+.rps-full .rps-newest span { display: inline-block; margin: 0 0.4em; }
+
+/* --- overlay: one readable panel on a transparent page --- */
+.rps-overlay { padding: 0.5em; }
+.rps-overlay::before { content: ''; position: absolute; z-index: -1; top: 0.5em; right: 0.5em; bottom: 0.5em; left: 0.5em; border-radius: 1em; background: #15101fe6; border: 0.12em solid #45346a; }
+.rps-overlay { position: relative; z-index: 0; }
+.rps-overlay .rps-title { font-size: 1em; margin-bottom: 0.3em; }
+.rps-overlay .rps-headline { font-size: 1.9em; }
+.rps-overlay .rps-detail { font-size: 1.25em; margin-top: 0.2em; }
+.rps-overlay .rps-clock { font-size: 3em; }
+.rps-overlay .rps-how { font-size: 1.3em; margin-top: 0.4em; }
+.rps-overlay .rps-name { font-size: 1.05em; }
+.rps-overlay .rps-arena { padding: 0 1em; }
+.rps-overlay .rps-side { width: 7.2em; }
+.rps-overlay .rps-hand-box { width: 6.2em; margin-top: 0.5em; }
+.rps-overlay .rps-teams { display: flex; justify-content: center; width: 100%; margin-top: 0.5em; }
+.rps-overlay .rps-team { width: 11em; }
+.rps-overlay .rps-joined { font-size: 2em; margin-top: 0.2em; }
+.rps-overlay[data-phase='reveal'] .rps-headline { font-size: 1.35em; }
+.rps-overlay[data-phase='reveal'] .rps-detail { font-size: 1.1em; }
+.rps-overlay[data-phase='reveal'] .rps-arena { padding: 0 0.8em; }
+
+/* --- match over: the winner's colour fills the frame --- */
+.rps-stage[data-phase='finished'][data-winner='twitch'] { background: var(--rps-twitch); }
+.rps-stage[data-phase='finished'][data-winner='youtube'] { background: var(--rps-youtube); }
+.rps-overlay[data-phase='finished'][data-winner='twitch'], .rps-overlay[data-phase='finished'][data-winner='youtube'] { background: transparent; }
+.rps-overlay[data-phase='finished'][data-winner='twitch']::before { background: var(--rps-twitch); border-color: #fff; }
+.rps-overlay[data-phase='finished'][data-winner='youtube']::before { background: var(--rps-youtube); border-color: #fff; }
+.rps-stage[data-phase='finished'] .rps-title, .rps-stage[data-phase='finished'] .rps-clock { color: #fff; }
+.rps-stage[data-phase='finished'] .rps-hand-fill { fill: #fff; }
+.rps-stage[data-phase='finished'] .rps-hand-edge { fill: #0000004d; stroke: #0000004d; }
+.rps-full[data-phase='finished'] .rps-headline { font-size: 8em; }
+.rps-full[data-phase='finished'] .rps-hand-box { width: 20em; margin: 0 0 1em; }
+.rps-overlay[data-phase='finished'] .rps-hand-box { width: 5.5em; margin: 0 0 0.3em; }
+.rps-overlay[data-phase='finished'] .rps-headline { font-size: 2em; }
+
+/* --- the dashboard's preview: a streamer who asked for less motion gets none --- */
+.rps-preview { width: 400px; height: 300px; background: #3a3a44; }
+.rps-preview .rps-stage { font-size: 16px; width: 400px; height: 300px; }
+@media (prefers-reduced-motion: reduce) {
+  .rps-preview *, .rps-preview *::before { animation: none !important; transition: none !important; }
+}
