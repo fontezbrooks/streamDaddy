@@ -12,7 +12,8 @@ const BEATS = Object.freeze({ rock: 'scissors', paper: 'rock', scissors: 'paper'
 export const REVEAL_MS = 8_000;
 /** The clock of a round replayed after a draw. */
 export const REPLAY_VOTE_MS = 10_000;
-const MAX_REPLAYS = 2;
+/** How many times a draw is replayed. */
+export const MAX_REPLAYS = 2;
 const MAX_VOID_ROUNDS = 2;
 /** With auto on, how long the winner stays up before joining reopens. */
 export const WINNER_PAUSE_MS = 10_000;
@@ -35,6 +36,10 @@ const SETTING_ERRORS = {
 
 /** @type {(input: unknown) => {ok: true, settings: Partial<Settings>} | {ok: false, error: string}} */
 export const checkSettings = settingsChecker(SETTING_ERRORS);
+
+const CHAT_NAMES = { twitch: 'Twitch chat', youtube: 'YouTube chat' };
+/** "Twitch chat is", "Twitch chat and YouTube chat are". */
+const theseAre = (chats) => `${chats.map((chat) => CHAT_NAMES[chat]).join(' and ')} ${chats.length > 1 ? 'are' : 'is'}`;
 
 const each = (sides, value) => Object.fromEntries(sides.map((side) => [side, value(side)]));
 const isChat = (side) => side !== STREAMER;
@@ -104,6 +109,8 @@ export function createRps({ seed, ...overrides } = {}) {
   let pick = null;
   let emptyCountdowns = 0;
   let voidRounds = 0;
+  /** This round is already the one replay a round gets when a chat dropped with no votes in. */
+  let isDropReplay = false;
   const listeners = new Set();
 
   const update = (patch) => {
@@ -129,16 +136,17 @@ export function createRps({ seed, ...overrides } = {}) {
     forget();
     emptyCountdowns = 0;
     voidRounds = 0;
+    isDropReplay = false;
     update({ phase: 'joining', ...cleared(sides), notice: null, endsAt: joinDeadline(now) });
     return OK;
   };
 
-  const startVote = (now, voteMs, replay) => {
+  const startVote = (now, voteMs, replay, notice = null) => {
     votes = new Map();
     pick = null;
     emptyCountdowns = 0;
     // graceMs is how long this round's lock will last: the setting as it is now. The pages time the fist pump by it.
-    update({ phase: 'vote', voters: each(state.sides, () => 0), result: null, replay, graceMs: state.settings.graceSeconds * 1000, endsAt: now + voteMs });
+    update({ phase: 'vote', voters: each(state.sides, () => 0), result: null, replay, graceMs: state.settings.graceSeconds * 1000, endsAt: now + voteMs, notice });
     return OK;
   };
 
@@ -148,6 +156,20 @@ export function createRps({ seed, ...overrides } = {}) {
     const settings = state.settings.auto ? Object.freeze({ ...state.settings, auto: false }) : state.settings;
     update({ phase: 'idle', ...cleared(SIDES), settings, notice });
     return OK;
+  };
+
+  // The lock is over. A chat that dropped with votes in keeps them, and the round is played. One that dropped
+  // with none has not lost: the round is replayed once, and if that chat is still down then, the match ends.
+  // Nothing is revealed of a round that is not played.
+  const endLock = (now, dropped) => {
+    const silent = dropped.filter((side) => state.sides.includes(side) && state.voters[side] === 0);
+    if (!silent.length) {
+      isDropReplay = false;
+      return update({ phase: 'reveal', result: decide(state.sides, votes.values(), pick, rng), endsAt: now + REVEAL_MS, notice: null });
+    }
+    if (isDropReplay) return void close(`The match ended with no winner, because ${theseAre(silent)} still disconnected.`);
+    isDropReplay = true;
+    startVote(now, state.settings.voteSeconds * 1000, state.replay, `${theseAre(silent)} disconnected and had no votes in. The round is played again.`);
   };
 
   const afterReveal = (now) => {
@@ -183,10 +205,12 @@ export function createRps({ seed, ...overrides } = {}) {
 
     /**
      * `!join` while joining; a hand during the vote and the lock.
-     * @param {unknown} message a chat message. The simulator's also carry `side`.
+     * @param {unknown} message a chat message. The simulator's also carry `side`. A chat that is read every few
+     *   seconds, like YouTube's, gives each message `sentAt`, the time it was sent: a vote counts by that time.
+     * @param {number} [now] epoch milliseconds: when the message arrived
      * @returns {boolean} true when the message joined someone or was counted as a vote
      */
-    handleChat(message) {
+    handleChat(message, now) {
       if (!isChatMessage(message)) return false;
       // The side is the platform. Only fake chatters say which side they are on.
       const side = message.platform === 'sim' ? message.side : message.platform;
@@ -202,6 +226,10 @@ export function createRps({ seed, ...overrides } = {}) {
         return true;
       }
       if (state.phase !== 'vote' && state.phase !== 'lock') return false;
+      // The lock has an end. The server may still be waiting for the last read of a chat, and that read can
+      // bring votes sent in time and votes sent too late.
+      const sentAt = Number.isFinite(message.sentAt) ? message.sentAt : now;
+      if (state.phase === 'lock' && sentAt > state.endsAt) return false;
       const typed = VOTE_COMMAND.exec(text);
       if (!typed) return false;
       const hand = HANDS.find((name) => name[0] === typed[1][0].toLowerCase());
@@ -236,10 +264,13 @@ export function createRps({ seed, ...overrides } = {}) {
      * It is private like a vote. It changes nothing in `state` and sends the pages no message, and the answer
      * does not say which hand.
      * @param {unknown} hand
+     * @param {number} [now] epoch milliseconds
      */
-    pick(hand) {
+    pick(hand, now) {
       if (!state.sides.includes(STREAMER)) return refuse('This match is between two chats, so there is nothing to pick.');
       if (state.phase !== 'vote' && state.phase !== 'lock') return refuse('You can pick while the vote is open.');
+      // Like a vote: the lock has an end, even while the server waits for the last read of chat.
+      if (state.phase === 'lock' && now > state.endsAt) return refuse('The lock is over. The pick you had stands.');
       if (!HANDS.includes(hand)) return refuse(`The pick must be one of: ${HANDS.join(', ')}.`);
       pick = hand;
       return OK;
@@ -268,8 +299,9 @@ export function createRps({ seed, ...overrides } = {}) {
     /**
      * Move the match on when the current stage's time is up.
      * @param {number} now epoch milliseconds
+     * @param {readonly string[]} [dropped] the chats that were connected in this match and are not now
      */
-    tick(now) {
+    tick(now, dropped = []) {
       if (state.endsAt === null || now < state.endsAt) return;
       if (state.phase === 'joining') {
         if (bothSidesIn()) return void startVote(now, state.settings.voteSeconds * 1000, 0);
@@ -280,7 +312,7 @@ export function createRps({ seed, ...overrides } = {}) {
       }
       // The on-screen clock is over. Viewers see it late, so votes still count for the grace time.
       if (state.phase === 'vote') return update({ phase: 'lock', endsAt: state.endsAt + state.graceMs });
-      if (state.phase === 'lock') return update({ phase: 'reveal', result: decide(state.sides, votes.values(), pick, rng), endsAt: now + REVEAL_MS });
+      if (state.phase === 'lock') return endLock(now, dropped);
       if (state.phase === 'reveal') return void afterReveal(now);
       // Auto rematch plays the same kind of match again.
       if (state.phase === 'finished') open(now, state.sides);
