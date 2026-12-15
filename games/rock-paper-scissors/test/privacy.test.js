@@ -7,6 +7,8 @@
 // round with a different pick, a changed pick and no pick sends the same public event stream before the reveal.
 // Votes from real YouTube chat are covered too: the same round is played with YouTube's voters typing through
 // the real YouTube reader, against a local stand-in for YouTube's API, with votes delivered after the lock.
+// A match of several rounds is covered too: the score, the clutch pick's name and everything else that comes from
+// a round's votes is the same on the public event stream until that round's reveal.
 // Never skip or weaken this test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,6 +28,35 @@ const until = async (check, what) => {
   }
   assert.fail(`timed out waiting for ${what}`);
 };
+
+/** Records the public event stream, the one the overlay and the full view read. It needs no token. */
+async function recordEvents(base) {
+  const events = (await fetch(`${base}/events`)).body.getReader();
+  let received = '';
+  const reading = (async () => {
+    const decoder = new TextDecoder();
+    for (;;) {
+      const { value, done } = await events.read();
+      if (done) return;
+      received += decoder.decode(value, { stream: true });
+    }
+  })().catch(() => {});
+  return {
+    /** Every message up to the end of the match, in order. */
+    async untilFinished() {
+      await until(() => received.includes('"phase":"finished"'), 'the end of the match on the event stream');
+      await events.cancel();
+      await reading;
+      // bootId is a random id for this run of the server, there so the dashboard reloads after a restart.
+      // It is made before any vote exists. Everything else, the server's time stamp included, is compared.
+      return received.split('\n\n').filter(Boolean).map((frame) => {
+        const { bootId, ...message } = JSON.parse(frame.match(/^data: (.*)$/m)[1]);
+        assert.equal(typeof bootId, 'string');
+        return message;
+      });
+    },
+  };
+}
 
 const STAGES = ['idle', 'joining', 'vote', 'lock', 'reveal', 'finished'];
 const NO_VOTES = { rock: 0, paper: 0, scissors: 0 };
@@ -101,17 +132,7 @@ async function recordRound(t, hands, splits, picks, isRealYouTube = false) {
   await send('settings', { game: 'rps' });
   // The recording starts with YouTube chat connected, so every run starts the same.
   if (youtube) await until(connected, 'YouTube chat to connect');
-  // No token: this is the stream the overlay and the full view read.
-  const events = (await fetch(`${base}/events`)).body.getReader();
-  let received = '';
-  const reading = (async () => {
-    const decoder = new TextDecoder();
-    for (;;) {
-      const { value, done } = await events.read();
-      if (done) return;
-      received += decoder.decode(value, { stream: true });
-    }
-  })().catch(() => {});
+  const events = await recordEvents(base);
 
   await atStage('idle');
   // With only YouTube chat connected the match would be that chat against the streamer. Here Twitch chat's side is fake chatters.
@@ -156,16 +177,7 @@ async function recordRound(t, hands, splits, picks, isRealYouTube = false) {
   await atStage('finished');
   assert.deepEqual(asked, STAGES);
 
-  await until(() => received.includes('"phase":"finished"'), 'the end of the match on the event stream');
-  await events.cancel();
-  await reading;
-  // bootId is a random id for this run of the server, there so the dashboard reloads after a restart.
-  // It is made before any vote exists. Everything else, the server's time stamp included, is compared.
-  return received.split('\n\n').filter(Boolean).map((frame) => {
-    const { bootId, ...message } = JSON.parse(frame.match(/^data: (.*)$/m)[1]);
-    assert.equal(typeof bootId, 'string');
-    return message;
-  });
+  return events.untilFinished();
 }
 
 const beforeReveal = (messages) => messages.slice(0, messages.findIndex((message) => message.phase === 'reveal'));
@@ -268,6 +280,111 @@ test('the public event stream is the same before the reveal whatever the streame
   assert.equal(reveal('none').house, true, 'with no pick the house picked, and only the reveal says so');
   assert.match(reveal('none').hands.streamer, /^(rock|paper)$/);
   assert.equal(reveal('none').hands.twitch, 'scissors');
+});
+
+// --- a match of several rounds ---
+
+/** Who votes what in a round. The same four people vote at the same times in every round of every run. */
+const TWITCH_WINS = { Ann: '!rock', Cy: '!rock', Bob: '!scissors', Dee: '!scissors' };
+const YOUTUBE_WINS = { Ann: '!rock', Cy: '!rock', Bob: '!paper', Dee: '!paper' };
+/** Twitch chat wins again, with the hands and the voters who chose the winning one changed. */
+const OTHER_WIN = { Ann: '!scissors', Cy: '!scissors', Bob: '!paper', Dee: '!paper' };
+
+/**
+ * A whole match to 2 points, Twitch chat (fake chatters) against real YouTube chat through the stand-in.
+ * In every round Dee's vote is typed in time and delivered by the read after the lock. From round 2 on, Eli's vote
+ * from the round before is handed over late, and must not count.
+ * @param {Record<string, string>[]} rounds
+ * @returns {Promise<object[]>} every message the public event stream sent, in order
+ */
+async function recordMatch(t, rounds) {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
+  const youtube = await startFakeYouTube({ pollingIntervalMillis: 5_000 });
+  const reader = steppedSleep();
+  const adapter = createYouTubeAdapter({ apiKey: YOUTUBE_KEY, videoId: 'VID' }, { apiUrl: youtube.apiUrl, sleep: reader.sleep });
+  const app = createApp({ token: TOKEN, seed: 7, adapters: [adapter] });
+  const isFound = new Promise((resolve) => {
+    const { start } = adapter;
+    adapter.start = (onMessage, onStatus) => start(onMessage, (status) => { onStatus(status); if (status.status === 'connected') resolve(); });
+  });
+  await app.listen(0);
+  t.after(() => { app.close(); youtube.close(); });
+  const base = `http://127.0.0.1:${app.port}`;
+  const send = async (path, body = {}) => {
+    const res = await fetch(`${base}/api/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Control-Token': TOKEN }, body: JSON.stringify(body) });
+    assert.equal(res.status, 200, path);
+  };
+  const twitch = (name, text) => send('sim-say', { name, side: 'twitch', text });
+
+  await isFound;
+  await send('settings', { game: 'rps', pointsToWin: 2 });
+  const events = await recordEvents(base);
+  await send('open', { versus: 'chats' });
+  await reader.asleep();
+  await twitch('Ann', '!join');
+  youtube.say('Bob', '!join');
+  await reader.step();
+  t.mock.timers.tick(30 * SECOND);
+
+  for (const [index, votes] of rounds.entries()) {
+    assert.deepEqual([app.game.state.phase, app.game.state.round], ['vote', index + 1]);
+    t.mock.timers.tick(2 * SECOND);
+    await twitch('Ann', votes.Ann);
+    await twitch('Cy', votes.Cy);
+    youtube.say('Bob', votes.Bob);
+    if (index > 0) youtube.say('Eli', rounds[index - 1].Bob, Date.now() - 20 * SECOND);
+    await reader.step();
+    t.mock.timers.tick(17 * SECOND);
+    youtube.say('Dee', votes.Dee);
+    t.mock.timers.tick(9 * SECOND);
+    assert.equal(app.game.state.phase, 'lock', 'waiting for the read after the lock');
+    reader.release();
+    await until(() => app.game.state.phase === 'reveal', 'the reveal');
+    // The reader is waiting for a read that will not come. Let it go, so the next round's first read can be waited for.
+    reader.release();
+    t.mock.timers.tick(8 * SECOND);
+    if (app.game.state.phase === 'vote') await reader.asleep();
+  }
+  return events.untilFinished();
+}
+
+/** The messages before the reveal of this round, counted from 1. Earlier reveals are in them. */
+const beforeRevealOf = (messages, round) => messages.slice(0, messages.findIndex((message) => message.phase === 'reveal' && message.round === round));
+
+test('a match of several rounds: the public event stream is the same until each reveal, whatever that round\'s votes were', async (t) => {
+  const usual = [TWITCH_WINS, YOUTUBE_WINS, TWITCH_WINS];
+  const matches = {};
+  const play = (name, rounds) => t.test(name, async (t) => { matches[name] = await recordMatch(t, rounds); });
+  await play('usual', usual);
+  // The same match with the votes of one round changed. Round 1 changes who wins; the others also change the clutch pick.
+  await play('round 1 differs', [YOUTUBE_WINS, TWITCH_WINS, TWITCH_WINS]);
+  await play('round 2 differs', [TWITCH_WINS, OTHER_WIN]);
+  await play('round 3 differs', [TWITCH_WINS, YOUTUBE_WINS, YOUTUBE_WINS]);
+
+  const reveals = (name) => matches[name].filter((message) => message.phase === 'reveal');
+  for (const round of [1, 2, 3]) {
+    const expected = beforeRevealOf(matches.usual, round);
+    const changed = beforeRevealOf(matches[`round ${round} differs`], round);
+    assert.ok(expected.filter((message) => message.phase === 'vote' && message.round === round).length >= 4, 'the recording covers this round\'s vote');
+    assert.deepEqual(changed, expected, `a message before the reveal of round ${round} depended on that round's votes`);
+    // The change was a real one: the reveals differ, in the hands and in who is named.
+    const [one, other] = ['usual', `round ${round} differs`].map((name) => reveals(name)[round - 1].result);
+    assert.notDeepEqual(one.split, other.split);
+    assert.notEqual(one.clutch.name, other.clutch.name);
+  }
+  for (const message of Object.values(matches).flat()) {
+    assert.doesNotMatch(JSON.stringify(message), new RegExp(YOUTUBE_KEY), 'a message holds the API key');
+    if (message.phase === 'reveal' || message.phase === 'finished') continue;
+    assert.equal(message.result, null, 'the last round\'s result is gone when the next vote opens');
+    assert.doesNotMatch(JSON.stringify(message), /clutch/i);
+    assert.doesNotMatch(JSON.stringify(message), HAND_WORDS);
+  }
+
+  // The match itself: every round counted four votes, Dee's late one included and Eli's old one left out.
+  assert.deepEqual(reveals('usual').map((message) => message.voters), usual.map(() => ({ twitch: 2, youtube: 2 })));
+  assert.deepEqual(reveals('usual').map((message) => message.score), [{ twitch: 1, youtube: 0 }, { twitch: 1, youtube: 1 }, { twitch: 2, youtube: 1 }]);
+  assert.equal(matches.usual.at(-1).winner, 'twitch');
+  assert.equal(reveals('round 2 differs').length, 2, '2 to 0 ends the match');
 });
 
 test('the split is refused while Trapdoors is the selected game', async (t) => {

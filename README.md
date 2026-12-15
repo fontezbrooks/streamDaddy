@@ -7,7 +7,7 @@ This repo is a home for several games. Each game has its own folder under `games
 | Game | State |
 |---|---|
 | **Trapdoors** | Built. It is the game that runs today, and everything below describes it. |
-| **Rock paper scissors**, Twitch chat against YouTube chat, or one chat against the streamer | The rules, the full view and the overlay are built. A match can be played with fake chatters, with one real chat against the streamer, and with Twitch chat against YouTube chat. YouTube chat has only been tried against a local stand-in, never on a real stream. See [Rock paper scissors](#rock-paper-scissors) and the [spec](docs/specs/rock-paper-scissors.md). |
+| **Rock paper scissors**, Twitch chat against YouTube chat, or one chat against the streamer | All the build steps of its spec are done. A match can be played with fake chatters, with one real chat against the streamer, and with Twitch chat against YouTube chat. YouTube chat has only been tried against a local stand-in, never on a real stream. See [Rock paper scissors](#rock-paper-scissors) and the [spec](docs/specs/rock-paper-scissors.md). |
 
 In Trapdoors the streamer presses **Open round**, viewers type `!join` while a countdown runs, the round starts and plays itself, and one winner is announced.
 
@@ -69,6 +69,25 @@ Then `npm start` as usual and open `http://127.0.0.1:4747/rps`. To play a match 
 
 **Votes are private until the reveal.** Only the stages and the voter counts are sent to the pages before then, so the full view and the overlay cannot show what was voted: both hands are the same fist with the same pump, whatever the chats typed. The spec explains [the rule](docs/specs/rock-paper-scissors.md#votes-are-private-until-the-reveal).
 
+#### Best of three, the clutch pick and the streak
+
+**Points to win** is a setting on the page: 1 (one round, the default), 2 (best of three) or 3 (best of five). It counts from the next match.
+
+| | Full view, 1920×1080 | Overlay, 400×300 |
+|---|---|---|
+| The reveal | ![Full view at the reveal: the score is 2 to 0 and the clutch pick is named](docs/rps-full-view-clutch-pick.png) | ![Overlay at the reveal with the clutch pick](docs/rps-overlay-clutch-pick.png) |
+| Match over | ![Full view: Twitch chat wins 2 to 0 and has won 2 in a row](docs/rps-full-view-match-over.png) | ![Overlay: Twitch chat wins 2 to 0](docs/rps-overlay-match-over.png) |
+
+(The pictures are a match to 2 points with one fake chatter on Twitch chat's side and one viewer in the stand-in for YouTube.)
+
+- **The score** goes up with each reveal. The full view shows it all through the match, the overlay at match over. Viewers join once for the whole match and vote afresh in every round.
+- **The clutch pick** is one random voter who chose the hand that took the point, named at the reveal and not before. Against you, only the chat has one: when you or the house take the point, nobody is named.
+- **The streak** is shown on the full view at match over: "Twitch chat has won 3 in a row". It counts wins against the same opponent and is forgotten when the server restarts.
+- **Draws:** a round that is still a draw after two replays gives nobody the point and is used up. A best of three has at most 3 rounds, a best of five at most 5. After the last one the side ahead wins, and if the score is level nobody does. A match ends early once the side behind cannot catch up.
+- **A round nobody votes in** is played again and keeps the score. Two in a row end the match with no winner.
+- **A chat that drops and stays down** ends the match with no winner, even if a side was ahead.
+- **A longer match costs more of YouTube's quota.** See [the quota](#the-quota-and-the-warning).
+
 #### One chat against you
 
 With only one chat connected when you press **Open match**, the match is that chat against you. The chat keeps its place and colour, and your side is named "The streamer" in teal. With both chats connected nothing changes: Twitch chat plays YouTube chat.
@@ -111,7 +130,7 @@ With both chats connected when you press **Open match**, Twitch chat plays YouTu
 - A Google Cloud project with **YouTube Data API v3** switched on, and an **API key** from it. No Google sign-in is used. The steps are under [YouTube](#youtube-built-not-run-live).
 - A **public** live stream that is **already live**, and its video id.
 - Both in `.env`, then a restart of `npm start`. The video id is new for every stream, so this is done once per stream, after going live.
-- The key's free allowance: 10,000 units a day. A match of one round uses about 65, so about 150 matches a day. The dashboard keeps count and warns you: see [the quota](#the-quota-and-the-warning).
+- The key's free allowance: 10,000 units a day. A match of one round uses about 65, so about 150 matches a day; a best of three uses up to 135 without draws, so about 74. The dashboard keeps count and warns you: see [the quota](#the-quota-and-the-warning).
 
 **A first real match with both chats**, step by step:
 
@@ -127,7 +146,7 @@ With both chats connected when you press **Open match**, Twitch chat plays YouTu
 10. When the clock ends the fists pump for 8 seconds. Late votes still count on both sites.
 11. Then the game reads YouTube chat one more time, so that votes typed in time and handed over late are in. The pages keep saying "Locking in…" for up to about 5 seconds more. This is normal.
 12. The reveal: both hands open, with the verdict and each side's split. A draw is replayed with a 10-second clock, twice at most.
-13. Press **Rematch** for another one.
+13. Press **Rematch** for another one. For a longer match set **Points to win** to 2 first: the steps from 9 to 12 then repeat until a side has 2 points.
 
 What to know before you try it:
 
@@ -160,7 +179,13 @@ Reading YouTube chat costs quota: 5 units a read, from Google's free 10,000 a da
 | Each draw replay (10 seconds and the lock) | 5 | 25 |
 | A match with both replays | 23 | 115 |
 
-That is about 150 one-round matches a day. The figures are for the default times and a read every 5 seconds, and are arithmetic: they have not been measured on a real stream.
+| Points to win | No draws | Every round drawn twice first | Matches a day |
+|---|---|---|---|
+| 1 | 65 | 115 | about 150 |
+| 2 (best of three) | 100 to 135 | 285 | about 74 |
+| 3 (best of five) | 135 to 205 | 455 | about 48 |
+
+Matches a day are counted with every round played and no draws. A round played again because nobody voted or a chat dropped costs 35 more and is not counted here. The figures are for the default times and a read every 5 seconds, and are arithmetic: they have not been measured on a real stream.
 
 YouTube does not tell the game how much is left, so the game counts what it uses and keeps the count for the day in `.streamdaddy-youtube-quota.json` in the top folder of the repo. A restart keeps the count. The day ends at midnight Pacific time, when YouTube gives a new allowance. The dashboard always shows the count, and warns when what is left is less than the longest match:
 
@@ -182,7 +207,7 @@ The dashboard at `/rps` shows the overlay as viewers see it, and the stages as t
 
 While rock paper scissors is selected, Trapdoors is switched off and its dashboard offers **Switch to Trapdoors**. The game can only be changed while no round or match is on. Without `bun install` and `bun run build`, Trapdoors works as before, `/rps` says what to run, and with rock paper scissors selected the full view and the overlay show nothing.
 
-Rock paper scissors' settings (on its page): join countdown 30 seconds (5 to 600), vote time 20 seconds (10 to 60), grace for stream delay 8 seconds (0 to 30), auto rematch off. They are kept in the same saved settings file as Trapdoors'.
+Rock paper scissors' settings (on its page): join countdown 30 seconds (5 to 600), vote time 20 seconds (10 to 60), grace for stream delay 8 seconds (0 to 30), points to win 1 (1 to 3), auto rematch off. They are kept in the same saved settings file as Trapdoors'.
 
 Settings go in a `.env` file (copy `.env.example`) or in real environment variables:
 
@@ -380,6 +405,7 @@ Run, in a real browser, with the simulator:
 - From a fresh copy of the repo with nothing installed and nothing built: the tests passed, a Trapdoors round was played, and `/rps` said what to run. This was done again after chat against the streamer was built.
 - Rock paper scissors, one chat against the streamer, with fake chatters and short times, on the dashboard, the full view and the overlay: a match with a pick, changed during the lock; a match where nobody picked and the house did; and a match where the streamer picked and the chat did not vote. After a click on a hand the three pick buttons were the same, mark for mark, whichever hand was clicked, the focus was on the status line and not on a button, and a reload of the dashboard said "Picked" and nothing more. Then one round of two chats, which looked as before.
 - Rock paper scissors with YouTube chat, against the local stand-in for YouTube (`npm run fake-youtube`), Twitch chat's side played by fake chatters, on the dashboard and the full view: a whole match in which three YouTube viewers typed paper 2 seconds before the lock ended and all three were counted at the reveal; a match in which the network was cut during the vote, with the dashboard saying why, the round replayed with "Replay: a chat dropped" on the pages, and the match ended with its notice; the next match, which found YouTube chat again; the quota used up during a match; and the warning with 9,900 units counted.
+- Rock paper scissors to 2 points, on the dashboard, the full view and the overlay, with fake chatters against the stand-in for YouTube: a match that went to 2 to 1, then one that ended 2 to 0 with a streak of 2. The clutch picks had a name of 60 letters W, a letter with 30 accents stacked on it, HTML, and right-to-left text: each showed as text on one line inside the frame. The crowded cases (both sides split with votes in the thousands, a draw replay after a drop, a level match, the streamer winning 3 to 2) were looked at by sending the pages made-up states, not by playing them.
 - Rock paper scissors' pages in the cases not looked at before: a side that did not vote, a round nobody voted in and its replay, and a match with no winner after three draws.
 - Rock paper scissors, one match with 5 fake chatters a side and the default times, on its page at `/rps`: joining, a vote, a draw, its replay, a round nobody voted in, and a round Twitch chat won. The public event stream was recorded from start to finish: none of the 27 messages sent during a vote or a lock named a hand or held a result. Then back to Trapdoors on its own dashboard, where a round opened, started and ended as before.
 
