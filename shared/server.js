@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createGame, checkSettings, MIN_ROUND_MS, WINNER_PAUSE_MS } from '../games/trapdoors/game.js';
+import { createGame, checkSettings, MIN_ROUND_MS, WINNER_PAUSE_MS, MAX_EMPTY_COUNTDOWNS } from '../games/trapdoors/game.js';
 import { createRps, checkSettings as checkRpsSettings, SIDES, MAX_REPLAYS, REPLAY_VOTE_MS, maxRounds } from '../games/rock-paper-scissors/rps.js';
 import { createSimulator } from './adapters/simulator.js';
 import { createTwitchAdapter } from './adapters/twitch.js';
@@ -110,7 +110,7 @@ async function writeWhole(file, text) {
 
 // Auto rounds reopen joining again and again, and YouTube chat costs quota while joining is open.
 // Worked out for the shortest round, which is the costly case.
-function youtubeWarning(settings, chats, quota) {
+function autoWarning(settings, chats, quota) {
   const inUse = chats.some((chat) => chat.platform === 'youtube' && chat.status !== 'off');
   if (!inUse || !settings.auto) return null;
   const shortestRound = Math.min(settings.roundSeconds, MIN_ROUND_MS / 1000);
@@ -120,16 +120,49 @@ function youtubeWarning(settings, chats, quota) {
     + 'After that YouTube viewers cannot join until the next day. A shorter join countdown makes it last longer.';
 }
 
+const count = (number) => number.toLocaleString('en-US');
+
+/**
+ * What a dashboard says about YouTube's daily allowance: the same for both games, with each game's own cost.
+ * What is left is this app's own count: YouTube does not say, and another app with the same key is not counted.
+ * @typedef {{used: number, readMs: number, oldReads: string | null}} Quota
+ * @param {Quota} quota
+ * @param {{word: string, plural: string, cost: string, usual: number, most: number}} game
+ *   cost says in words what one round or match uses; usual and most are that in units
+ * @returns {{youtubeNote: string, youtubeWarning: string | null}}
+ */
+function allowance(quota, { word, plural, cost, usual, most }) {
+  const left = Math.max(0, DAILY_QUOTA_UNITS - quota.used);
+  const more = Math.floor(left / usual);
+  return {
+    youtubeNote: `YouTube chat: this app has used about ${count(quota.used)} of YouTube's ${count(DAILY_QUOTA_UNITS)} free units today. ${cost} `
+      + `That is enough for about ${count(more)} more ${more === 1 ? word : plural} today.${quota.oldReads ? ` ${quota.oldReads}` : ''}`,
+    youtubeWarning: left >= most ? null
+      : `YouTube's free daily allowance is nearly used up: about ${count(left)} units are left by this app's count, and a ${word} can use ${count(most)}. `
+        + `If it runs out during a ${word}, YouTube chat drops out. It resets at midnight Pacific time.`,
+  };
+}
+
+/**
+ * Trapdoors listens to YouTube chat only while joining is open, so a round costs what its join countdown costs.
+ * The most is every countdown joining can have before it closes by itself.
+ * @param {import('../games/trapdoors/game.js').Settings} settings
+ * @param {Quota} quota
+ */
+function trapdoorsAllowance(settings, quota) {
+  const usual = unitsFor(settings.joinSeconds, quota.readMs);
+  const most = unitsFor(settings.joinSeconds * MAX_EMPTY_COUNTDOWNS, quota.readMs);
+  const cost = `A round uses about ${count(usual)}, or ${count(most)} when the countdown runs ${MAX_EMPTY_COUNTDOWNS} times because too few players join.`;
+  return allowance(quota, { word: 'round', plural: 'rounds', cost, usual, most });
+}
+
 /**
  * Rock paper scissors listens to YouTube chat from the join to the end of the lock, and a few seconds more for late votes.
  * What a match costs is arithmetic from the settings and how long YouTube last kept a connection open.
- * What is left is this app's own count: YouTube does not say, and another app with the same key is not counted.
  * @param {import('../games/rock-paper-scissors/rps.js').Settings} settings
- * @param {{used: number, readMs: number, oldReads: string | null} | undefined} quota undefined when YouTube is not set up
- * @returns {{youtubeNote: string | null, youtubeWarning: string | null}}
+ * @param {Quota} quota
  */
-function rpsQuota(settings, quota) {
-  if (!quota) return { youtubeNote: null, youtubeWarning: null };
+function rpsAllowance(settings, quota) {
   const round = (voteSeconds) => unitsFor(voteSeconds + settings.graceSeconds + LAST_WAIT_SECONDS, quota.readMs);
   const points = settings.pointsToWin;
   const rounds = (number) => unitsFor(settings.joinSeconds, quota.readMs) + number * round(settings.voteSeconds);
@@ -139,19 +172,10 @@ function rpsQuota(settings, quota) {
   // The longest match: every round, each with every draw replay. Not in it: a round played again because nobody at all
   // voted, or because a chat dropped. Those are rare, and two in a row end the match.
   const most = usual + maxRounds(points) * MAX_REPLAYS * round(REPLAY_VOTE_MS / 1000);
-  const left = Math.max(0, DAILY_QUOTA_UNITS - quota.used);
-  const matches = Math.floor(left / usual);
-  const count = (number) => number.toLocaleString('en-US');
-  return {
-    youtubeNote: `YouTube chat: this app has used about ${count(quota.used)} of YouTube's ${count(DAILY_QUOTA_UNITS)} free units today. `
-      + (points === 1
-        ? `A match of one round uses about ${count(usual)}, or ${count(most)} with two draw replays. `
-        : `A match to ${points} points uses about ${count(least)} to ${count(usual)}, or up to ${count(most)} when every round is drawn twice first. `)
-      + `That is enough for about ${count(matches)} more ${matches === 1 ? 'match' : 'matches'} today.${quota.oldReads ? ` ${quota.oldReads}` : ''}`,
-    youtubeWarning: left >= most ? null
-      : `YouTube's free daily allowance is nearly used up: about ${count(left)} units are left by this app's count, and a match can use ${count(most)}. `
-        + 'If it runs out during a match, YouTube chat drops out. It resets at midnight Pacific time.',
-  };
+  const cost = points === 1
+    ? `A match of one round uses about ${count(usual)}, or ${count(most)} with two draw replays.`
+    : `A match to ${points} points uses about ${count(least)} to ${count(usual)}, or up to ${count(most)} when every round is drawn twice first.`;
+  return allowance(quota, { word: 'match', plural: 'matches', cost, usual, most });
 }
 
 /**
@@ -203,9 +227,12 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
   // The quota figures hold no key and nothing about a vote: they come from the settings and a count of reads.
   const youtubeQuota = () => {
     const quota = chatOf('youtube').status === 'off' ? undefined : youtube?.quota?.();
-    return active === 'trapdoors'
-      ? { youtubeNote: null, youtubeWarning: youtubeWarning(games.trapdoors.state.settings, chats, quota) }
-      : rpsQuota(games.rps.state.settings, quota);
+    const { settings: current } = games[active].state;
+    // Undefined when YouTube is not set up.
+    const said = quota ? (active === 'trapdoors' ? trapdoorsAllowance : rpsAllowance)(current, quota) : { youtubeNote: null, youtubeWarning: null };
+    if (active !== 'trapdoors') return said;
+    // That little is left now matters more than how long auto rounds could go on.
+    return { ...said, youtubeWarning: said.youtubeWarning ?? autoWarning(current, chats, quota) };
   };
   const snapshot = () => JSON.stringify({
     game: active, ...games[active].state, isOn: isOn(), chats, realChats: realChats(), twitch: twitch?.auth.state,
