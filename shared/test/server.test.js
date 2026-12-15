@@ -306,6 +306,100 @@ test('YouTube with auto rounds: the dashboard is warned when the free quota woul
   assert.equal((await none.state()).youtubeWarning, null, 'YouTube is not set up');
 });
 
+// --- the Game setting: Trapdoors or rock paper scissors ---
+
+test('Trapdoors is the game until the Game setting says otherwise, and the stream says which game it is', async (t) => {
+  const { app: made, send, state } = await appWith(t);
+  assert.equal((await state()).game, 'trapdoors');
+  assert.equal((await send('settings', { game: 'chess' })).status, 409);
+  assert.equal((await send('settings', { game: 'rps', voteSeconds: 5 })).status, 409, 'a refused setting does not switch the game');
+  assert.equal((await state()).game, 'trapdoors');
+
+  assert.equal((await send('settings', { game: 'rps', voteSeconds: 15 })).status, 200);
+  const rps = await state();
+  assert.equal(rps.game, 'rps');
+  assert.deepEqual(rps.settings, { joinSeconds: 30, voteSeconds: 15, graceSeconds: 8, auto: false });
+  assert.equal((await send('settings', { maxPlayers: 10 })).status, 409, 'Trapdoors settings belong to Trapdoors');
+
+  await send('open');
+  assert.equal(made.game.state.phase, 'joining');
+  const res = await send('settings', { game: 'trapdoors' });
+  assert.equal(res.status, 409);
+  assert.match((await res.json()).error, /End the match/);
+  await send('end');
+  assert.equal((await send('settings', { game: 'trapdoors' })).status, 200);
+  assert.deepEqual((await state()).settings, { joinSeconds: 60, roundSeconds: 300, maxPlayers: 50, auto: false });
+});
+
+test('a whole rock paper scissors match runs through the dashboard actions with fake chatters', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
+  const { app: made, send, state } = await appWith(t);
+  await send('settings', { game: 'rps' });
+  await send('open');
+  assert.equal((await send('sim-join', { count: 3, side: 'twitch' })).status, 200);
+  assert.equal((await send('sim-join', { count: 2, side: 'kick' })).status, 409);
+  assert.equal((await send('start')).status, 409, 'nobody on the other side yet');
+  await send('sim-join', { count: 2, side: 'youtube' });
+  assert.deepEqual((await state()).joined, { twitch: 3, youtube: 2 });
+  assert.equal((await send('start')).status, 200);
+  assert.equal((await send('sim-vote')).status, 200);
+  await send('sim-say', { name: 'Zed', side: 'youtube', text: '!rock' });
+  assert.deepEqual((await state()).voters, { twitch: 3, youtube: 3 });
+  t.mock.timers.tick(20_000);
+  t.mock.timers.tick(8_000);
+  const reveal = await state();
+  assert.equal(reveal.phase, 'reveal');
+  assert.equal(Object.values(reveal.result.split.twitch).reduce((sum, count) => sum + count), 3);
+  // A draw is replayed; keep the fake votes coming until the match is over.
+  for (let i = 0; i < 12 && made.game.state.phase !== 'finished'; i++) {
+    if (made.game.state.phase === 'vote') await send('sim-vote');
+    t.mock.timers.tick(10_000);
+  }
+  assert.equal(made.game.state.phase, 'finished');
+});
+
+test('the game and both games\' settings are kept across a restart, in the same file as before', async (t) => {
+  const settingsFile = tempFile('settings.json');
+  const first = await appWith(t, { settingsFile });
+  await first.send('settings', { maxPlayers: 20 });
+  await first.send('settings', { game: 'rps', graceSeconds: 3 });
+  await until(() => JSON.parse(readFileSync(settingsFile, 'utf8')).game === 'rps', 'the game saved');
+  assert.deepEqual(JSON.parse(readFileSync(settingsFile, 'utf8')), {
+    joinSeconds: 60, roundSeconds: 300, maxPlayers: 20, auto: false,
+    game: 'rps', rps: { joinSeconds: 30, voteSeconds: 20, graceSeconds: 3, auto: false },
+  });
+  const second = await appWith(t, { settingsFile });
+  assert.equal((await second.state()).game, 'rps');
+  assert.equal(second.app.game.state.settings.graceSeconds, 3);
+  await second.send('settings', { game: 'trapdoors' });
+  assert.equal(second.app.game.state.settings.maxPlayers, 20);
+});
+
+test('a settings file saved before there were two games still loads, and a bad game part is ignored', async (t) => {
+  const old = tempFile('settings.json');
+  writeFileSync(old, '{"joinSeconds":45,"roundSeconds":120,"maxPlayers":0,"auto":false}');
+  const { app: made, state } = await appWith(t, { settingsFile: old });
+  assert.equal((await state()).game, 'trapdoors');
+  assert.equal(made.game.state.settings.joinSeconds, 45);
+
+  for (const content of ['{"game":"chess"}', '{"game":"rps","rps":{"voteSeconds":1}}', '{"game":"rps","rps":[1]}']) {
+    const settingsFile = tempFile('settings.json');
+    writeFileSync(settingsFile, content);
+    assert.equal((await (await appWith(t, { settingsFile })).state()).game, 'trapdoors', content);
+  }
+});
+
+test('the rock paper scissors page: only its own built files are served, and it says so when not built', async () => {
+  const host = { Host: `127.0.0.1:${app.port}` };
+  assert.equal(await rawGet('/rps/assets/../../../rps.js', host), 404);
+  assert.equal(await rawGet('/rps/assets/%2e%2e%2f%2e%2e%2f%2e%2e%2frps.js', host), 404);
+  assert.equal(await rawGet('/rps/assets/nothing.js', host), 404);
+  const res = await fetch(`${base}/rps`);
+  if (res.status === 200) return assert.ok((await res.text()).includes(TOKEN), 'built: the page carries the control token');
+  assert.equal(res.status, 404);
+  assert.match((await res.json()).error, /bun install/);
+});
+
 // A streamer's saved settings and older sign-in are found by these paths; moving them would lose both.
 test('saved settings and the older sign-in file stay in the repo root', () => {
   assert.ok(readdirSync(REPO_ROOT).includes('README.md'), 'the repo root');
