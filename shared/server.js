@@ -8,7 +8,7 @@ import { createGame, checkSettings, MIN_ROUND_MS, WINNER_PAUSE_MS } from '../gam
 import { createRps, checkSettings as checkRpsSettings, SIDES, MAX_REPLAYS, REPLAY_VOTE_MS, maxRounds } from '../games/rock-paper-scissors/rps.js';
 import { createSimulator } from './adapters/simulator.js';
 import { createTwitchAdapter } from './adapters/twitch.js';
-import { createYouTubeAdapter, quotaHours, unitsFor, UNITS_PER_READ, DAILY_QUOTA_UNITS } from './adapters/youtube.js';
+import { createYouTubeAdapter, quotaHours, unitsFor, LAST_WAIT_SECONDS, DAILY_QUOTA_UNITS } from './adapters/youtube.js';
 import { createTwitchAuth, moveSavedSignIn, userSettingsDir } from './twitch-auth.js';
 
 const HOST = '127.0.0.1';
@@ -45,9 +45,9 @@ const TWITCH_TOKEN_NAME = 'twitch-tokens.json';
 export const SETTINGS_FILE = fileURLToPath(new URL('.streamdaddy-settings.json', REPO_ROOT));
 /** This app's count of the YouTube quota units it has used today. Git-ignored, like the settings. */
 export const YOUTUBE_QUOTA_FILE = fileURLToPath(new URL('.streamdaddy-youtube-quota.json', REPO_ROOT));
-// Chat counts while a game is in one of these stages. Reading YouTube chat costs quota, so it is read only then.
+// Chat counts while a game is in one of these stages. Listening to YouTube chat costs quota, so it is done only then.
 const LISTEN_PHASES = ['joining', 'vote', 'lock'];
-// How long the reveal waits for the read of chat after the lock. A read that takes longer is given up on.
+// The longest the reveal waits for late messages after the lock. What takes longer is given up on.
 const LAST_READ_MS = 10_000;
 const TWITCH_NOT_SET_UP = 'Twitch sign-in is not set up. Add TWITCH_CLIENT_ID to the .env file and restart.';
 const NOT_SAVED = 'Changed, but it could not be saved on this computer, so it will be forgotten at the next restart.';
@@ -123,29 +123,29 @@ async function writeWhole(file, text) {
 
 // Auto rounds reopen joining again and again, and YouTube chat costs quota while joining is open.
 // Worked out for the shortest round, which is the costly case.
-function youtubeWarning(settings, chats) {
+function youtubeWarning(settings, chats, quota) {
   const inUse = chats.some((chat) => chat.platform === 'youtube' && chat.detail !== 'not configured');
   if (!inUse || !settings.auto) return null;
   const shortestRound = Math.min(settings.roundSeconds, MIN_ROUND_MS / 1000);
-  const hours = quotaHours(settings.joinSeconds, settings.joinSeconds + shortestRound + WINNER_PAUSE_MS / 1000);
+  const hours = quotaHours(settings.joinSeconds, settings.joinSeconds + shortestRound + WINNER_PAUSE_MS / 1000, quota?.readMs);
   if (hours >= LONG_STREAM_HOURS) return null;
   return `With auto rounds on, YouTube's free daily allowance for reading chat lasts about ${Math.round(hours)} hours of small rounds. `
     + 'After that YouTube viewers cannot join until the next day. A shorter join countdown makes it last longer.';
 }
 
 /**
- * Rock paper scissors reads YouTube chat from the join to the end of the lock, and once more after it.
- * What a match costs is arithmetic from the settings and the wait between reads YouTube last asked for.
+ * Rock paper scissors listens to YouTube chat from the join to the end of the lock, and a few seconds more for late votes.
+ * What a match costs is arithmetic from the settings and how long YouTube last kept a connection open.
  * What is left is this app's own count: YouTube does not say, and another app with the same key is not counted.
  * @param {import('../games/rock-paper-scissors/rps.js').Settings} settings
- * @param {{used: number, pollMs: number} | undefined} quota undefined when YouTube is not set up
+ * @param {{used: number, readMs: number, oldReads: string | null} | undefined} quota undefined when YouTube is not set up
  * @returns {{youtubeNote: string | null, youtubeWarning: string | null}}
  */
 function rpsQuota(settings, quota) {
   if (!quota) return { youtubeNote: null, youtubeWarning: null };
-  const round = (voteSeconds) => unitsFor(voteSeconds + settings.graceSeconds, quota.pollMs) + UNITS_PER_READ;
+  const round = (voteSeconds) => unitsFor(voteSeconds + settings.graceSeconds + LAST_WAIT_SECONDS, quota.readMs);
   const points = settings.pointsToWin;
-  const rounds = (number) => unitsFor(settings.joinSeconds, quota.pollMs) + number * round(settings.voteSeconds);
+  const rounds = (number) => unitsFor(settings.joinSeconds, quota.readMs) + number * round(settings.voteSeconds);
   // Without draws: from the fewest rounds that win it to all of them. At one point to win these are the same.
   const least = rounds(points);
   const usual = rounds(maxRounds(points));
@@ -160,7 +160,7 @@ function rpsQuota(settings, quota) {
       + (points === 1
         ? `A match of one round uses about ${count(usual)}, or ${count(most)} with two draw replays. `
         : `A match to ${points} points uses about ${count(least)} to ${count(usual)}, or up to ${count(most)} when every round is drawn twice first. `)
-      + `That is enough for about ${count(matches)} more ${matches === 1 ? 'match' : 'matches'} today.`,
+      + `That is enough for about ${count(matches)} more ${matches === 1 ? 'match' : 'matches'} today.${quota.oldReads ? ` ${quota.oldReads}` : ''}`,
     youtubeWarning: left >= most ? null
       : `YouTube's free daily allowance is nearly used up: about ${count(left)} units are left by this app's count, and a match can use ${count(most)}. `
         + 'If it runs out during a match, YouTube chat drops out. It resets at midnight Pacific time.',
@@ -174,7 +174,7 @@ function rpsQuota(settings, quota) {
  *   settings are Trapdoors' starting values; settingsFile, when given, is where the dashboard's changes are kept.
  *   twitch.auth is the Connect Twitch sign-in; twitch.adapter is the chat adapter it switches on and off.
  *   rpsDir is the folder of rock paper scissors' built pages (tests).
- *   lastReadMs is how long the reveal waits for the read of chat after the lock (tests).
+ *   lastReadMs is the longest the reveal waits for late messages after the lock (tests).
  */
 export function createApp({ token = randomBytes(24).toString('hex'), seed, settings, settingsFile, adapters = [], twitch, rpsDir = RPS_DIR, lastReadMs = LAST_READ_MS } = {}) {
   const rpsFiles = rpsDir instanceof URL ? rpsDir : pathToFileURL(`${rpsDir}/`);
@@ -197,7 +197,7 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
   /** The chats that were connected at some time in the rock paper scissors match that is on. */
   let inMatch = new Set();
   let wasJoining = false;
-  /** The lock that is waiting for its read of chat, by its end time. */
+  /** The lock that is waiting for late messages, by its end time. */
   let lastReadFor = null;
   let ticker;
   let twitchRunning = false;
@@ -208,9 +208,12 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
   // for rock paper scissors, nothing about the votes before the reveal.
   // `now` lets a page count down without trusting its own clock.
   // The quota figures hold no key and nothing about a vote: they come from the settings and a count of reads.
-  const youtubeQuota = () => (active === 'trapdoors'
-    ? { youtubeNote: null, youtubeWarning: youtubeWarning(games.trapdoors.state.settings, chats) }
-    : rpsQuota(games.rps.state.settings, allAdapters.find((adapter) => adapter.platform === 'youtube')?.quota?.()));
+  const youtubeQuota = () => {
+    const quota = allAdapters.find((adapter) => adapter.platform === 'youtube')?.quota?.();
+    return active === 'trapdoors'
+      ? { youtubeNote: null, youtubeWarning: youtubeWarning(games.trapdoors.state.settings, chats, quota) }
+      : rpsQuota(games.rps.state.settings, quota);
+  };
   const snapshot = () => JSON.stringify({
     game: active, ...games[active].state, chats, twitch: twitch?.auth.state, ...youtubeQuota(), bootId, now: Date.now(),
   });
@@ -257,8 +260,8 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
     broadcast();
   };
 
-  // The clock. One thing does not happen on time: when a rock paper scissors lock ends, a chat that is read
-  // every few seconds is read once more first, so votes typed in time and delivered late are in before the
+  // The clock. One thing does not happen on time: when a rock paper scissors lock ends, a chat that can hand
+  // messages over late is waited for first, so votes typed in time and delivered late are in before the
   // reveal. The rules count each vote by the time it was sent. Nothing is waited for when no such chat is in
   // the match, or when it is down.
   const tick = () => {

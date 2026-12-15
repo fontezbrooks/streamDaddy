@@ -9,8 +9,8 @@ import { createApp, SETTINGS_FILE, OLD_TWITCH_TOKEN_FILE } from '../server.js';
 import { startFakeTwitch } from '../dev/fake-twitch.js';
 import { createTwitchAuth } from '../twitch-auth.js';
 import { createTwitchAdapter } from '../adapters/twitch.js';
-import { createYouTubeAdapter } from '../adapters/youtube.js';
-import { startFakeYouTube, steppedSleep } from '../dev/fake-youtube.js';
+import { createYouTubeAdapter, LAST_WAIT_SECONDS } from '../adapters/youtube.js';
+import { startFakeYouTube, typingInto } from '../dev/fake-youtube.js';
 
 let app, base;
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -298,8 +298,14 @@ test('YouTube with auto rounds: the dashboard is warned when the free quota woul
   const { send, state } = await appWith(t, { adapters: [youtube] });
   assert.equal((await state()).youtubeWarning, null, 'auto is off');
   await send('settings', { auto: true });
+  assert.equal((await state()).youtubeWarning, null, 'at the default times the quota lasts 12 hours of small rounds');
+  youtube.quota = () => ({ used: 0, readMs: 5_000, oldReads: 'YouTube would not push chat.' });
+  await send('settings', { joinSeconds: 60 });
+  assert.match((await state()).youtubeWarning, /about 6 hours/, 'half that when YouTube does not push');
+  delete youtube.quota;
+  await send('settings', { joinSeconds: 300 });
   const warning = (await state()).youtubeWarning;
-  assert.match(warning, /about 6 hours/);
+  assert.match(warning, /about 7 hours/);
   assert.doesNotMatch(warning, /nobody joins/, 'joining now closes by itself, so that case no longer drains the quota');
   await send('settings', { roundSeconds: 3600, joinSeconds: 5 });
   assert.equal((await state()).youtubeWarning, null, 'joining is open so little that the quota lasts');
@@ -539,7 +545,7 @@ test('YouTube chat is not read in a match it is not in: every read costs quota',
   assert.deepEqual(youtube.listening, []);
 });
 
-test('after the lock the server waits for one more read of YouTube chat, and counts votes by when they were sent', async (t) => {
+test('after the lock the server waits for what YouTube chat hands over late, and counts votes by when they were sent', async (t) => {
   const twitch = stubChat('twitch');
   const youtube = stubChat('youtube');
   let lastRead;
@@ -648,75 +654,104 @@ test('the disconnect rule is for a chat that was connected in this match, not fo
 });
 
 const KEY = 'SECRET-YOUTUBE-KEY';
-/** The real YouTube adapter reading the local stand-in for YouTube's API. `step()` is one read of chat. */
+/**
+ * The real YouTube adapter connected to the local stand-in for YouTube's API. Its waits are over at once; how long it
+ * waits after the lock goes by the test's clock. `type()` comes back when the message has reached the game.
+ */
 const withFakeYouTube = async (t, deps = {}) => {
-  const fake = await startFakeYouTube({ pollingIntervalMillis: 5_000 });
+  const fake = await startFakeYouTube();
   t.after(() => fake.close());
-  const stepped = steppedSleep();
-  const adapter = createYouTubeAdapter({ apiKey: KEY, videoId: 'VID' }, { apiUrl: fake.apiUrl, sleep: stepped.sleep, ...deps });
-  return { fake, adapter, ...stepped };
+  const sleep = () => new Promise((resolve) => setTimeout(resolve, 1));
+  const adapter = createYouTubeAdapter({ apiKey: KEY, videoId: 'VID' }, { apiUrl: fake.apiUrl, sleep, ...deps });
+  return { fake, adapter, type: typingInto(fake, adapter) };
 };
+const youtubeIn = async (state) => (await state()).chats.find((chat) => chat.platform === 'youtube');
+const youtubeIs = (state, status) => until(async () => (await youtubeIn(state)).status === status, `YouTube chat to be ${status}`);
+const pause = () => new Promise((resolve) => setTimeout(resolve, 40));
 
-test('a whole match of real YouTube chat against the streamer: join, votes, a vote delivered after the lock, and the reveal', async (t) => {
-  const { fake, adapter, step, asleep, release } = await withFakeYouTube(t);
+test('a whole match of real YouTube chat against the streamer: join, votes, votes delivered after the lock, and the reveal', async (t) => {
+  const { fake, adapter, type } = await withFakeYouTube(t);
   const { app: made, send, state } = await rpsWith(t, { adapters: [adapter] });
-  await until(async () => (await state()).chats.find((chat) => chat.platform === 'youtube').status === 'connected', 'YouTube chat to connect');
+  await youtubeIs(state, 'connected');
+  await pause();
+  assert.equal(fake.reads.length, 0, 'an idle game holds no connection open');
   await send('open');
   assert.deepEqual((await state()).sides, ['streamer', 'youtube']);
-  await asleep();
-  fake.say('Yuri', '!join');
-  await step();
+  await type('Yuri', '!join');
   assert.deepEqual((await state()).joined, { streamer: 0, youtube: 1 });
   t.mock.timers.tick(30 * SECOND);
-  fake.say('Yuri', '!rock');
-  fake.say('Yana', '!rock');
-  await step();
+  await type('Yuri', '!rock');
+  await type('Yana', '!rock');
   assert.deepEqual((await state()).voters, { streamer: 0, youtube: 2 }, 'a first vote also joins');
+  // YouTube closes the connection every 10 seconds or so. What is typed in between is in the next one.
+  fake.hangUp();
+  await type('Yves', '!paper');
   assert.equal((await send('pick', { hand: 'rock' })).status, 200);
   t.mock.timers.tick(28 * SECOND);
-  assert.equal(made.game.state.phase, 'lock', 'waiting for the last read');
+  assert.equal(made.game.state.phase, 'lock', 'waiting for late votes');
   // Two viewers switch to paper just before the lock ends; YouTube hands the messages over after it. One more is too late.
-  fake.say('Yuri', '!paper', Date.now() - 200);
-  fake.say('Yana', '!paper', Date.now() - 100);
-  fake.say('Yoko', '!scissors', Date.now() + 100);
-  const readsBefore = fake.reads.length;
-  release();
+  await type('Yuri', '!paper', Date.now() - 200);
+  await type('Yana', '!paper', Date.now() - 100);
+  await type('Yoko', '!scissors', Date.now() + 100);
+  t.mock.timers.tick(LAST_WAIT_SECONDS * SECOND - 1);
+  await pause();
+  assert.equal(made.game.state.phase, 'lock', 'not a moment too early');
+  t.mock.timers.tick(1);
   await until(() => made.game.state.phase === 'reveal', 'the reveal');
-  assert.equal(fake.reads.length, readsBefore + 1, 'one more read, and no more');
   const { result } = await state();
-  assert.deepEqual(result.split, { youtube: { rock: 0, paper: 2, scissors: 0 } });
+  assert.deepEqual(result.split, { youtube: { rock: 0, paper: 3, scissors: 0 } });
   assert.deepEqual(result.hands, { streamer: 'rock', youtube: 'paper' });
   assert.equal(result.outcome, 'youtube');
-  release();
-  await new Promise((resolve) => setTimeout(resolve, 40));
-  assert.equal(fake.reads.length, readsBefore + 1, 'no reading during the reveal');
+  await until(() => fake.open === 0, 'the connection to be closed');
+  await pause();
+  assert.equal(fake.reads.length, 2, 'two connections for the whole match, and none during the reveal');
 });
 
 test('real YouTube chat drops for good in the middle of a vote: the round is replayed, then the match ends, and no more is read', async (t) => {
-  const { fake, adapter, step, asleep, release } = await withFakeYouTube(t);
+  const { fake, adapter, type } = await withFakeYouTube(t);
   const twitch = stubChat('twitch');
   const { app: made, send, state } = await rpsWith(t, { adapters: [twitch, adapter] });
-  await until(async () => (await state()).chats.find((chat) => chat.platform === 'youtube').status === 'connected', 'YouTube chat to connect');
+  await youtubeIs(state, 'connected');
   await send('open');
-  await asleep();
   twitch.say('tess', '!join');
-  fake.say('Yuri', '!join');
-  await step();
+  await type('Yuri', '!join');
   t.mock.timers.tick(30 * SECOND);
   twitch.say('tess', '!rock');
   fake.mode = 'ended';
-  release();
-  await until(async () => (await state()).chats.find((chat) => chat.platform === 'youtube').status === 'error', 'the error');
-  const chat = (await state()).chats.find(({ platform }) => platform === 'youtube');
-  assert.match(chat.detail, /stream has ended/);
+  await youtubeIs(state, 'error');
+  assert.match((await youtubeIn(state)).detail, /stream has ended/);
   const reads = fake.reads.length;
   t.mock.timers.tick(28 * SECOND);
-  assert.equal(made.game.state.phase, 'vote', 'no waiting for a last read of a chat that is down');
+  assert.equal(made.game.state.phase, 'vote', 'no waiting for late votes from a chat that is down');
   assert.match(made.game.state.notice, /YouTube chat is disconnected/);
   t.mock.timers.tick(28 * SECOND);
   assert.equal(made.game.state.phase, 'idle');
   assert.match(made.game.state.notice, /YouTube chat is still disconnected/);
   assert.equal(fake.reads.length, reads, 'a stream that has ended is not asked again: every request costs quota');
+});
+
+test('the network is cut during a vote and comes back: the round is replayed once and YouTube chat plays it', async (t) => {
+  const { fake, adapter, type } = await withFakeYouTube(t);
+  const twitch = stubChat('twitch');
+  const { app: made, send, state } = await rpsWith(t, { adapters: [twitch, adapter] });
+  await youtubeIs(state, 'connected');
+  await send('open');
+  twitch.say('tess', '!join');
+  await type('Yuri', '!join');
+  t.mock.timers.tick(30 * SECOND);
+  twitch.say('tess', '!rock');
+  fake.mode = 'network';
+  await youtubeIs(state, 'error');
+  t.mock.timers.tick(28 * SECOND);
+  assert.match(made.game.state.notice, /YouTube chat is disconnected.*played again/);
+  fake.mode = 'ok';
+  await youtubeIs(state, 'connected');
+  twitch.say('tess', '!rock');
+  await type('Yuri', '!paper');
+  t.mock.timers.tick(28 * SECOND);
+  t.mock.timers.tick(LAST_WAIT_SECONDS * SECOND);
+  await until(() => made.game.state.phase === 'reveal', 'the reveal');
+  assert.equal(made.game.state.result.outcome, 'youtube');
 });
 
 test('the quota warning: the dashboard is told what a match costs, and warned before a match could run out', async (t) => {
@@ -734,28 +769,28 @@ test('the quota warning: the dashboard is told what a match costs, and warned be
   assert.equal((await fresh.state()).youtubeNote, null, 'Trapdoors has its own warning');
   await fresh.send('settings', { game: 'rps' });
   const early = await fresh.state();
-  // Finding the chat cost 1 unit. Defaults: a 30 s join, a 20 s vote, an 8 s lock, one read every 5 s, and one read after the lock.
-  assert.equal(early.youtubeNote, 'YouTube chat: this app has used about 1 of YouTube\'s 10,000 free units today. A match of one round uses about 65, or 115 with two draw replays. That is enough for about 153 more matches today.');
+  // Finding the chat cost 1 unit. Defaults: a 30 s join, then a 20 s vote, an 8 s lock and 3 s for late votes. One connection every 10 s.
+  assert.equal(early.youtubeNote, 'YouTube chat: this app has used about 1 of YouTube\'s 10,000 free units today. A match of one round uses about 35, or 65 with two draw replays. That is enough for about 285 more matches today.');
   assert.equal(early.youtubeWarning, null);
   await fresh.send('settings', { joinSeconds: 60, voteSeconds: 60, graceSeconds: 30 });
-  assert.match((await fresh.state()).youtubeNote, /one round uses about 155, or 245 with two draw replays/);
+  assert.match((await fresh.state()).youtubeNote, /one round uses about 80, or 130 with two draw replays/);
 
-  // Best of three, back at the default times: a 30-unit join, then 35 units a round and 25 for each draw replay.
+  // Best of three, back at the default times: a 15-unit join, then 20 units a round and 15 for each draw replay.
   await fresh.send('settings', { joinSeconds: 30, voteSeconds: 20, graceSeconds: 8, pointsToWin: 2 });
-  assert.match((await fresh.state()).youtubeNote, /A match to 2 points uses about 100 to 135, or up to 285 when every round is drawn twice first\. That is enough for about 74 more matches today\./);
+  assert.match((await fresh.state()).youtubeNote, /A match to 2 points uses about 55 to 75, or up to 165 when every round is drawn twice first\. That is enough for about 133 more matches today\./);
   await fresh.send('settings', { pointsToWin: 3 });
-  assert.match((await fresh.state()).youtubeNote, /A match to 3 points uses about 135 to 205, or up to 455 /);
+  assert.match((await fresh.state()).youtubeNote, /A match to 3 points uses about 75 to 115, or up to 265 /);
 
-  const longer = await snapshotWith(9_800);
+  const longer = await snapshotWith(9_900);
   await longer.send('settings', { game: 'rps' });
   assert.equal((await longer.state()).youtubeWarning, null, 'enough for the longest match to one point');
   await longer.send('settings', { pointsToWin: 2 });
-  assert.match((await longer.state()).youtubeWarning, /about 199 units are left by this app's count, and a match can use 285/);
+  assert.match((await longer.state()).youtubeWarning, /about 99 units are left by this app's count, and a match can use 165/);
 
-  const late = await snapshotWith(9_900);
+  const late = await snapshotWith(9_950);
   await late.send('settings', { game: 'rps' });
   const warned = await late.state();
-  assert.equal(warned.youtubeWarning, 'YouTube\'s free daily allowance is nearly used up: about 99 units are left by this app\'s count, and a match can use 115. If it runs out during a match, YouTube chat drops out. It resets at midnight Pacific time.');
+  assert.equal(warned.youtubeWarning, 'YouTube\'s free daily allowance is nearly used up: about 49 units are left by this app\'s count, and a match can use 65. If it runs out during a match, YouTube chat drops out. It resets at midnight Pacific time.');
   assert.match(warned.youtubeNote, /about 1 more match today/);
   assert.doesNotMatch(JSON.stringify(warned) + JSON.stringify(early), new RegExp(KEY), 'the key is never in what the pages are sent');
 
@@ -763,6 +798,26 @@ test('the quota warning: the dashboard is told what a match costs, and warned be
   await none.send('settings', { game: 'rps' });
   const without = await none.state();
   assert.deepEqual([without.youtubeNote, without.youtubeWarning], [null, null], 'YouTube is not set up');
+});
+
+test('YouTube will not push: the match is played with the old reads, and the dashboard says so with the higher cost', async (t) => {
+  const { fake, adapter, type } = await withFakeYouTube(t);
+  fake.mode = 'refused';
+  const { app: made, send, state } = await rpsWith(t, { adapters: [adapter] });
+  await youtubeIs(state, 'connected');
+  await send('open');
+  await type('Yuri', '!join');
+  t.mock.timers.tick(30 * SECOND);
+  await type('Yuri', '!rock');
+  assert.equal((await youtubeIn(state)).status, 'connected');
+  t.mock.timers.tick(28 * SECOND);
+  await type('Yana', '!rock', Date.now() - 100);
+  t.mock.timers.tick(1);
+  await until(() => made.game.state.phase === 'reveal', 'the reveal');
+  assert.deepEqual(made.game.state.result.split, { youtube: { rock: 2, paper: 0, scissors: 0 } });
+  const { youtubeNote } = await state();
+  // The stand-in asks for a second between old reads.
+  assert.match(youtubeNote, /A match of one round uses about 305,.* YouTube would not push chat \(HTTP 403, forbidden\), so it is read every few seconds/);
 });
 
 test('the game and both games\' settings are kept across a restart, in the same file as before', async (t) => {

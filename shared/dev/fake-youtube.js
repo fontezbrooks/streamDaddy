@@ -1,34 +1,93 @@
-// A local stand-in for the two YouTube Data API calls the game makes, for tests and for trying
+// A local stand-in for the three YouTube Data API calls the game makes, for tests and for trying
 // YouTube chat with no API key and no live stream. It follows the request and response shapes in
-// Google's docs (videos.list, liveChatMessages.list and the API's error body). It never checks the key.
+// Google's docs (videos.list, liveChatMessages.streamList, liveChatMessages.list and the API's error
+// body). It never checks the key.
+//
+// How a pushed answer looks on the wire is not in the docs. Google's server sends a JSON array, one
+// element at a time: the real address was asked once, without a key, and its refusal was one too.
 //
 //   npm run fake-youtube     starts the game wired to this fake
 import http from 'node:http';
 
 const LIVE_CHAT_ID = 'FAKECHAT';
-/** What the stand-in can be told to do. `network` drops the connection with no answer. */
-const MODES = ['ok', 'quota', 'ended', 'offline', 'network', 'down'];
+/**
+ * What the stand-in can be told to do. Changing it also does to the open connections what YouTube would.
+ * `network` drops connections with no answer. `stalled` keeps them and says nothing more, like a cable pulled out.
+ * `refused` and `silent` are about pushing only: the old reads still work.
+ */
+const MODES = ['ok', 'quota', 'ended', 'offline', 'network', 'down', 'stalled', 'refused', 'silent'];
 const ERRORS = {
   quota: [403, 'quotaExceeded', 'The request cannot be completed because you have exceeded your quota.'],
   ended: [403, 'liveChatEnded', 'The specified live chat is no longer live.'],
   down: [503, 'backendError', 'Backend Error'],
 };
+const REFUSED = [403, 'forbidden', 'Streaming requests are not supported in the target environment.'];
+const BAD_TOKEN = [400, 'pageTokenInvalid', 'The page token is not valid.'];
+/** A request with no page token gets only this many of the newest messages. */
+const HISTORY = 75;
+const errorBody = ([code, reason, message]) => ({ error: { code, message, errors: [{ domain: 'youtube.liveChat', reason, message }] } });
 
 /**
- * @param {{pollingIntervalMillis?: number}} [options] the wait the stand-in asks for between reads
+ * @param {{openMs?: number, pollingIntervalMillis?: number}} [options] how long a pushing connection stays open before
+ *   the stand-in closes it, and the wait it asks for between old-style reads
  */
-export async function startFakeYouTube({ pollingIntervalMillis = 1_000 } = {}) {
+export async function startFakeYouTube({ openMs = 10_000, pollingIntervalMillis = 1_000 } = {}) {
   /** @type {object[]} every chat message so far, as LiveChatMessage resources */
   const messages = [];
+  /** @type {Set<{res: http.ServerResponse, next: number, isEmpty: boolean}>} the open pushing connections. `next` is the first message not sent yet. */
+  const streams = new Set();
+  let mode = 'ok';
+
+  // A page is every message after the page token. With no token it is the chat's recent history.
+  const firstOf = (pageToken) => (pageToken === undefined ? Math.max(0, messages.length - HISTORY) : Number(pageToken));
+  const pageFrom = (first) => ({
+    kind: 'youtube#liveChatMessageListResponse', nextPageToken: String(messages.length), items: messages.slice(first),
+    ...(mode === 'offline' && { offlineAt: new Date().toISOString() }),
+  });
+  const write = (stream, body) => {
+    stream.res.write(`${stream.isEmpty ? '[' : ',\r\n'}${JSON.stringify(body, null, 2)}`);
+    stream.isEmpty = false;
+  };
+  const push = (stream) => {
+    if (mode === 'stalled' || mode === 'silent') return;
+    write(stream, pageFrom(stream.next));
+    stream.next = messages.length;
+  };
+  const close = (stream) => {
+    if (mode === 'stalled') return;
+    stream.res.end(stream.isEmpty ? '[]' : ']');
+    streams.delete(stream);
+  };
+  const openStream = (res, pageToken) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.flushHeaders();
+    const stream = { res, next: firstOf(pageToken), isEmpty: true };
+    streams.add(stream);
+    const timer = setTimeout(close, openMs, stream);
+    res.on('close', () => { clearTimeout(timer); streams.delete(stream); });
+    // The docs promise recent history on connecting. They do not promise an empty page to one who is up to date.
+    if (pageToken === undefined || stream.next < messages.length || mode === 'offline') push(stream);
+  };
+
   const fake = {
-    mode: 'ok',
+    get mode() { return mode; },
+    set mode(wanted) {
+      mode = wanted;
+      for (const stream of streams) {
+        if (mode === 'network') stream.res.destroy();
+        else if (mode === 'offline') { push(stream); close(stream); }
+        else if (mode === 'refused' || ERRORS[mode]) close(stream);
+      }
+    },
     /** Every request, in order: { path, params }. */
     requests: [],
-    /** The chat reads among them. */
-    get reads() { return fake.requests.filter((request) => request.path.endsWith('/liveChat/messages')); },
+    /** The chat reads among them: connections opened, and old-style reads. */
+    get reads() { return fake.requests.filter((request) => request.path.includes('/liveChat/messages')); },
+    /** How many pushing connections are open now. */
+    get open() { return streams.size; },
     /**
      * A viewer types in chat. `sentAt` is the time YouTube says it was sent, which can be well before
-     * the read that delivers it.
+     * it is handed over.
      */
     say(name, text, sentAt = Date.now()) {
       messages.push({
@@ -36,16 +95,22 @@ export async function startFakeYouTube({ pollingIntervalMillis = 1_000 } = {}) {
         snippet: { type: 'textMessageEvent', liveChatId: LIVE_CHAT_ID, publishedAt: new Date(sentAt).toISOString(), hasDisplayContent: true, displayMessage: text, textMessageDetails: { messageText: text } },
         authorDetails: { channelId: `UC-fake-${name.toLowerCase()}`, displayName: name },
       });
+      for (const stream of streams) push(stream);
     },
+    /** Closes the open connections the way YouTube does after about 10 seconds. With an error, that is the last thing sent. */
+    hangUp(error) {
+      for (const stream of streams) {
+        if (error) write(stream, errorBody(error));
+        close(stream);
+      }
+    },
+    /** Set this to refuse the next page token as not valid. */
+    isForgetful: false,
   };
 
   const routes = {
     '/youtube/v3/videos': () => [200, { items: [{ liveStreamingDetails: { activeLiveChatId: LIVE_CHAT_ID } }] }],
-    // A page is every message after the page token. The first read, with no token, is the chat's history.
-    '/youtube/v3/liveChat/messages': ({ pageToken = '0' }) => [200, {
-      kind: 'youtube#liveChatMessageListResponse', pollingIntervalMillis, nextPageToken: String(messages.length), items: messages.slice(Number(pageToken)),
-      ...(fake.mode === 'offline' && { offlineAt: new Date().toISOString() }),
-    }],
+    '/youtube/v3/liveChat/messages': ({ pageToken }) => [200, { ...pageFrom(firstOf(pageToken)), pollingIntervalMillis }],
     // Buttons for a person trying the fake by hand.
     '/fake/chat': ({ name = 'Viewer1', text = '!join' }) => { fake.say(name, text); return [200, { done: `${name} typed ${text}` }]; },
     '/fake/mode': ({ set }) => {
@@ -57,16 +122,21 @@ export async function startFakeYouTube({ pollingIntervalMillis = 1_000 } = {}) {
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://fake');
+    const params = Object.fromEntries(url.searchParams);
     const isApi = url.pathname.startsWith('/youtube/');
-    if (isApi) fake.requests.push({ path: url.pathname, params: Object.fromEntries(url.searchParams) });
-    if (isApi && fake.mode === 'network') return req.socket.destroy();
-    const failure = isApi && ERRORS[fake.mode];
+    const isStream = url.pathname === '/youtube/v3/liveChat/messages/stream';
+    if (isApi) fake.requests.push({ path: url.pathname, params });
+    if (isApi && mode === 'network') return req.socket.destroy();
+    if (isApi && mode === 'stalled') return;
+    const isBadToken = fake.isForgetful && params.pageToken !== undefined;
+    if (isBadToken) fake.isForgetful = false;
+    const failure = isApi && (ERRORS[mode] ?? (isStream && mode === 'refused' ? REFUSED : isBadToken ? BAD_TOKEN : null));
+    if (isStream && !failure) return openStream(res, params.pageToken);
     const route = routes[url.pathname];
-    const [status, body] = failure
-      ? [failure[0], { error: { code: failure[0], message: failure[2], errors: [{ domain: 'youtube.liveChat', reason: failure[1], message: failure[2] }] } }]
-      : route ? route(Object.fromEntries(url.searchParams)) : [404, { error: { code: 404, message: 'not found' } }];
+    const [status, body] = failure ? [failure[0], errorBody(failure)] : route ? route(params) : [404, errorBody([404, 'notFound', 'not found'])];
     res.writeHead(status, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(body));
+    // A refused push is an array too.
+    res.end(JSON.stringify(isStream ? [body] : body));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   fake.url = `http://127.0.0.1:${server.address().port}`;
@@ -77,33 +147,20 @@ export async function startFakeYouTube({ pollingIntervalMillis = 1_000 } = {}) {
 }
 
 /**
- * A `sleep` for the adapter that a test moves on by hand, so chat is read exactly when the test says.
- * `step()` lets the adapter do its next read and comes back when that read has been handled.
+ * For tests that need a typed message to have reached the game before they go on. Call it before the adapter is started.
+ * @returns {(name: string, text: string, sentAt?: number) => Promise<void>} types like `fake.say`, and comes back when
+ *   the adapter has handed the message over. It must be one the adapter hands over: typed while it listens.
  */
-export function steppedSleep() {
-  let wake = null;
-  let watchers = [];
-  const asleep = () => (wake ? Promise.resolve() : new Promise((resolve) => { watchers = [...watchers, resolve]; }));
-  /** Lets the next read go, without waiting to see what comes of it. */
-  const release = () => {
-    const go = wake;
-    wake = null;
-    go?.();
-  };
-  return {
-    sleep: () => new Promise((resolve) => {
-      wake = resolve;
-      for (const watcher of watchers) watcher();
-      watchers = [];
-    }),
-    /** Comes back when the adapter is waiting for its next read. */
-    asleep,
-    release,
-    async step() {
-      await asleep();
-      release();
-      await asleep();
-    },
+export function typingInto(fake, adapter) {
+  let heard = 0;
+  let wake = () => {};
+  const { start } = adapter;
+  adapter.start = (onMessage, onStatus) => start((message) => { onMessage(message); heard += 1; wake(); }, onStatus);
+  return async (name, text, sentAt) => {
+    const before = heard;
+    const arrived = new Promise((resolve) => { wake = resolve; });
+    fake.say(name, text, sentAt);
+    if (heard === before) await arrived;
   };
 }
 
@@ -113,7 +170,6 @@ if (import.meta.main) {
   const { join } = await import('node:path');
   const { createApp } = await import('../server.js');
   const { createYouTubeAdapter, quotaDay } = await import('../adapters/youtube.js');
-  // Five seconds between reads, as the real YouTube usually asks: a typed message can take that long to arrive.
   const fake = await startFakeYouTube({ pollingIntervalMillis: 5_000 });
   // USED=9950 starts the day's count of quota units there, to see the warning.
   const quotaFile = join(mkdtempSync(join(tmpdir(), 'streamdaddy-fake-youtube-')), 'quota.json');
@@ -131,6 +187,7 @@ if (import.meta.main) {
     `  The quota runs out:  ${fake.url}/fake/mode?set=quota`,
     `  The stream ends:     ${fake.url}/fake/mode?set=ended`,
     `  The network drops:   ${fake.url}/fake/mode?set=network`,
+    `  YouTube won't push:  ${fake.url}/fake/mode?set=refused`,
     `  All is well again:   ${fake.url}/fake/mode?set=ok`,
     '',
   ].join('\n'));
