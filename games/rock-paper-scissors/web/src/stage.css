@@ -39,11 +39,15 @@
 .rps-arena { display: flex; align-items: center; justify-content: space-between; width: 100%; }
 .rps-side { display: flex; flex-direction: column; align-items: center; }
 .rps-centre { flex: 1; }
+.rps-score { font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* One line whatever the name is. Hiding what sticks out also cuts off marks stacked above and below the letters. */
+.rps-clutch { max-width: 100%; padding: 0.1em 0.5em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--rps-gold); }
 
 /* The lock: three pumps, the same for both fists and for every round. */
 .rps-stage[data-phase='lock'] .rps-hand-box { animation: rps-pump var(--rps-beat, 1s) ease-in-out var(--rps-delay, 0s) 3 both; }
 .rps-stage[data-phase='reveal'] .rps-hand-box { animation: rps-open 0.45s ease-out both; }
 .rps-stage[data-phase='reveal'] .rps-split { animation: rps-show 0.6s ease-out 2.5s both; }
+.rps-stage[data-phase='reveal'] .rps-clutch { animation: rps-show 0.6s ease-out 2.5s both; }
 @keyframes rps-pump { 0%, 100% { transform: translateY(0); } 45% { transform: translateY(-22%); } }
 @keyframes rps-open { from { transform: scale(0.55); } to { transform: scale(1); } }
 @keyframes rps-show { from { opacity: 0; } to { opacity: 1; } }
@@ -57,6 +61,9 @@
 .rps-full .rps-arena .rps-detail { font-size: 2.4em; }
 .rps-full .rps-clock { font-size: 9em; }
 .rps-full .rps-how { font-size: 3.2em; margin-top: 0.5em; }
+.rps-full .rps-score { font-size: 6em; }
+.rps-full .rps-round { font-size: 2em; margin-bottom: 1em; }
+.rps-full .rps-clutch { font-size: 3.2em; }
 .rps-full .rps-name { font-size: 2.8em; }
 .rps-full .rps-side { width: 30em; }
 .rps-full .rps-hand-box { width: 26em; margin: 1em 0 0.5em; }
@@ -76,6 +83,7 @@
 .rps-overlay .rps-detail { font-size: 1.25em; margin-top: 0.2em; }
 .rps-overlay .rps-clock { font-size: 3em; }
 .rps-overlay .rps-how { font-size: 1.3em; margin-top: 0.4em; }
+.rps-overlay .rps-clutch { font-size: 1.1em; margin-top: 0.4em; }
 .rps-overlay .rps-name { font-size: 1.05em; }
 .rps-overlay .rps-arena { padding: 0 1em; }
 .rps-overlay .rps-side { width: 7.2em; }

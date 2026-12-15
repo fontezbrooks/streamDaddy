@@ -7,7 +7,7 @@ import { StrictMode, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Stage } from './Stage';
 import { CHATS, HANDS, STREAMER, useLive, type Hand, type Match, type Result, type Side, type Split } from './live';
-import { clock, sideNames } from './view.js';
+import { clock, overDetail, scoreLine, sideNames, streakText } from './view.js';
 
 const WINS: Record<Hand, string> = { rock: 'Rock crushes scissors', paper: 'Paper covers rock', scissors: 'Scissors cut paper' };
 const FAKES_PER_PRESS = 5;
@@ -43,7 +43,7 @@ const VERSUS = [
 const chatsOf = (match: Match): Side[] => match.sides.filter((side) => side !== STREAMER);
 const votesText = (votes: Record<Hand, number>): string => HANDS.map((hand) => `${hand} ${votes[hand]}`).join(', ');
 
-function resultLines({ hands, split, tied, outcome, house }: Result, sides: Side[], names: Names): string[] {
+function resultLines({ hands, split, tied, outcome, house, clutch }: Result, sides: Side[], names: Names): string[] {
   const thrown = sides.map((side) => {
     const hand = hands[side];
     const votes = split[side];
@@ -56,7 +56,7 @@ function resultLines({ hands, split, tied, outcome, house }: Result, sides: Side
   const winningHand = hands[outcome];
   const bothThrew = sides.every((side) => hands[side] !== null);
   const why = bothThrew && winningHand ? `${WINS[winningHand]}.` : 'The other side did not vote.';
-  return [...thrown, `${why} ${names[outcome]} takes the point.`];
+  return [...thrown, `${why} ${names[outcome]} takes the point.`, ...(clutch ? [`Clutch pick: ${clutch.name}.`] : [])];
 }
 
 /** The whole match as lines of text. `left` is the time left in the current stage. */
@@ -64,6 +64,8 @@ function matchLines(match: Match, left: string): string[] {
   const names: Names = sideNames(match);
   const chats = chatsOf(match);
   const isAgainstStreamer = match.sides.includes(STREAMER);
+  const score = scoreLine(match);
+  const scoreLines = score ? [`Round ${match.round}, first to ${match.target} points. ${names[match.sides[0]]} ${score} ${names[match.sides[1]]}.`] : [];
   const votesIn = `Votes in: ${chats.map((side) => `${names[side]} ${match.voters[side]}`).join(', ')}.`;
   switch (match.phase) {
     case 'idle':
@@ -80,17 +82,19 @@ function matchLines(match: Match, left: string): string[] {
     case 'vote':
       return [
         ...(match.notice ? [match.notice] : []),
+        ...scoreLines,
         `${match.replay ? `Replay ${match.replay} after a draw. ` : ''}Vote: ${left} left. Viewers type !rock, !paper or !scissors.`,
         votesIn,
       ];
     case 'lock':
-      return ['Locked. Votes still count for a few seconds, for viewers who see the stream late.', votesIn];
+      return ['Locked. Votes still count for a few seconds, for viewers who see the stream late.', ...scoreLines, votesIn];
     case 'reveal':
-      return match.result ? ['The reveal.', ...resultLines(match.result, match.sides, names)] : [];
+      return match.result ? ['The reveal.', ...resultLines(match.result, match.sides, names), ...scoreLines] : [];
     case 'finished':
       return [
         ...(match.result ? resultLines(match.result, match.sides, names) : []),
-        match.winner ? `Match over. ${names[match.winner]} wins.` : 'Match over. Still a draw after the replays, so nobody wins.',
+        match.winner ? `Match over. ${names[match.winner]} wins.${score ? ` ${overDetail(match)}.` : ''}` : `Match over. ${overDetail(match)}, so nobody wins.`,
+        ...[streakText(match)].filter((line) => line !== null).map((line) => `${line}.`),
         ...(match.endsAt === null ? [] : [`Joining reopens in ${left}.`]),
       ];
   }
@@ -186,6 +190,7 @@ function App() {
       joinSeconds: Number(form.get('joinSeconds')),
       voteSeconds: Number(form.get('voteSeconds')),
       graceSeconds: Number(form.get('graceSeconds')),
+      pointsToWin: Number(form.get('pointsToWin')),
       auto: form.get('auto') === 'on',
     });
   };
@@ -249,7 +254,8 @@ function App() {
       {state.youtubeWarning && <p role="alert"><strong>Warning: {state.youtubeWarning}</strong></p>}
       <p role="alert">{error}</p>
 
-      {isAgainstStreamer && <Pick canPick={phase === 'vote' || phase === 'lock'} onError={setError} />}
+      {/* A round played again because a chat dropped goes from the lock straight to a vote, with no pick. The key forgets "picked". */}
+      {isAgainstStreamer && <Pick key={state.notice ?? ''} canPick={phase === 'vote' || phase === 'lock'} onError={setError} />}
 
       <h2>What viewers see</h2>
       <p>
@@ -292,6 +298,13 @@ function App() {
         <label>Join countdown, seconds <input name="joinSeconds" type="number" min={5} max={600} defaultValue={settings.joinSeconds} /></label>{' '}
         <label>Vote time, seconds <input name="voteSeconds" type="number" min={10} max={60} defaultValue={settings.voteSeconds} /></label>{' '}
         <label>Grace for stream delay, seconds <input name="graceSeconds" type="number" min={0} max={30} defaultValue={settings.graceSeconds} /></label>{' '}
+        <label>Points to win, from the next match{' '}
+          <select name="pointsToWin" defaultValue={settings.pointsToWin}>
+            <option value={1}>1 (one round)</option>
+            <option value={2}>2 (best of three)</option>
+            <option value={3}>3 (best of five)</option>
+          </select>
+        </label>{' '}
         <label><input name="auto" type="checkbox" defaultChecked={settings.auto} /> Auto rematch</label>{' '}
         <button type="submit">Save</button>
       </form>

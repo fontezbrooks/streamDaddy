@@ -18,13 +18,17 @@ const HOUSE = 'The house';
  */
 const revealed = (match) => (REVEALED.includes(match.phase) ? match.result : null);
 
+/** @param {{target?: number}} match more than one point to win, so there is a score to show */
+const isLong = (match) => (match.target ?? 1) > 1;
+
 /**
  * The name of each side in this match.
- * @param {{phase: string, sides: string[], result: {house?: boolean} | null}} match
+ * @param {{phase: string, sides: string[], result: {house?: boolean} | null, target?: number}} match
  * @returns {Record<string, string>}
  */
 export function sideNames(match) {
-  const isHouse = Boolean(revealed(match)?.house);
+  // The house picks for one round. It is not the winner of a match of several.
+  const isHouse = Boolean(revealed(match)?.house) && !(match.phase === 'finished' && isLong(match));
   return Object.fromEntries(match.sides.map((side) => [side, side === STREAMER && isHouse ? HOUSE : NAMES[side]]));
 }
 
@@ -86,6 +90,50 @@ export function verdict({ hands, outcome }, names) {
 export function whyWon(result, names) {
   const { headline, detail } = verdict(result, names);
   return Object.values(result.hands).includes(null) ? detail : headline;
+}
+
+/**
+ * @typedef {{phase: string, sides: string[], target: number, score: Record<string, number>, winner: string | null,
+ *   streak: {side: string, count: number} | null, result: any}} Scored
+ */
+
+/**
+ * The score, left side first. Null when one point wins: there is nothing to count.
+ * @param {Scored} match
+ * @returns {string | null}
+ */
+export function scoreLine(match) {
+  return isLong(match) ? match.sides.map((side) => match.score[side]).join(' – ') : null;
+}
+
+/**
+ * The voter named at the reveal, and only then.
+ * @param {{phase: string, result: {clutch: {name: string} | null} | null}} match
+ * @returns {string | null}
+ */
+export function clutchName(match) {
+  return match.phase === 'reveal' ? match.result?.clutch?.name ?? null : null;
+}
+
+/**
+ * At match over, from the second win in a row. The streamer is named, never the house: a streak is of matches.
+ * @param {Scored} match
+ * @returns {string | null}
+ */
+export function streakText({ phase, streak }) {
+  return phase === 'finished' && streak && streak.count > 1 ? `${NAMES[streak.side]} has won ${streak.count} in a row` : null;
+}
+
+/**
+ * The line under "X wins" or "No winner": the score, or with one point to win, why.
+ * @param {Scored} match
+ * @returns {string}
+ */
+export function overDetail(match) {
+  const names = sideNames(match);
+  const score = scoreLine(match);
+  if (score) return match.winner ? `${names[match.sides[0]]} ${score} ${names[match.sides[1]]}` : `Level at ${score} after the last round`;
+  return match.winner && match.result ? whyWon(match.result, names) : 'Still a draw after the replays';
 }
 
 /**
