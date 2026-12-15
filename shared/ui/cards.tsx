@@ -1,7 +1,7 @@
 // The cards both dashboards have: which real chats play, the settings form, the OBS addresses and the fake chatters.
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { Button, Card, Check, ErrorLine, Hint, Row, Warning } from './components';
-import { useAction } from './control';
+import { useAction, type Action } from './control';
 import type { PublicState } from './live';
 import { realChatsLine } from './words.js';
 
@@ -11,27 +11,29 @@ export function RealChats({ state, word }: { state: PublicState; word: 'round' |
   return hasReal ? <p role="status">{text}</p> : <Warning>{text}</Warning>;
 }
 
+/** The switch for auto, under the buttons of the round or match. It shows what the server has, so it goes off by itself when End switches it off. */
+export function AutoSwitch({ label, isOn, act }: { label: string; isOn: boolean; act: Action['act'] }) {
+  return <Check label={label} checked={isOn} onChange={(event) => void act('settings', { auto: event.target.checked })} />;
+}
+
 interface SettingsCardProps {
   title: string;
-  /** The saved settings. The fields are filled again when these change, and only then. */
+  /** The saved settings. The fields are filled again when these change, and only then. Auto is not one of the fields. */
   settings: { auto: boolean };
-  /** Left out when the switch for auto is somewhere else on the page. */
-  autoLabel?: string;
   /** The other settings: every field is a whole number, named as the server names it. */
   children: ReactNode;
   hint: ReactNode;
 }
 
-export function SettingsCard({ title, settings, autoLabel, children, hint }: SettingsCardProps) {
+export function SettingsCard({ title, settings, children, hint }: SettingsCardProps) {
   const { act, error } = useAction();
   const [isSaved, setIsSaved] = useState(false);
-  const saved = JSON.stringify(settings);
+  const saved = JSON.stringify({ ...settings, auto: undefined });
 
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setIsSaved(false);
-    const { auto, ...numbers } = Object.fromEntries(new FormData(event.currentTarget));
-    const { error: refused } = await act('settings', { ...Object.fromEntries(Object.entries(numbers).map(([name, value]) => [name, Number(value)])), ...(autoLabel && { auto: auto === 'on' }) });
+    const { error: refused } = await act('settings', Object.fromEntries([...new FormData(event.currentTarget)].map(([name, value]) => [name, Number(value)])));
     // A refused value stays in the form so it can be corrected; the server kept the old settings.
     if (!refused) setIsSaved(true);
   };
@@ -40,7 +42,6 @@ export function SettingsCard({ title, settings, autoLabel, children, hint }: Set
       <form onSubmit={(event) => void save(event)} onChange={() => setIsSaved(false)}>
         <div key={saved} className="ui-row">{children}</div>
         <Row>
-          {autoLabel && <Check key={saved} name="auto" label={autoLabel} defaultChecked={settings.auto} />}
           <Button type="submit">Save settings</Button>
           <span role="status" className="ui-hint">{isSaved ? 'Saved.' : ''}</span>
         </Row>
