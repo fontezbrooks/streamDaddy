@@ -1,6 +1,7 @@
 // The live connection every React page uses, and what the server sends to all of them whichever game is selected.
 // The public event stream needs no token. It never carries a vote or the streamer's pick before the reveal.
 import { useEffect, useRef, useState } from 'react';
+import { openStream } from './stream.js';
 import type { ChatState, TwitchSignIn } from './words.js';
 
 export type GameName = 'trapdoors' | 'rps';
@@ -36,7 +37,6 @@ export interface Live<State> {
 }
 
 const CLOCK_MS = 250;
-const RECONNECT_MS = 2000;
 
 /** The public event stream, redrawn four times a second so countdowns run from the server's clock. */
 export function useLive<State extends { bootId: string; now: number } = PublicState>(): Live<State> {
@@ -47,34 +47,21 @@ export function useLive<State extends { bootId: string; now: number } = PublicSt
   const bootId = useRef<string | null>(null);
 
   useEffect(() => {
-    let source: EventSource;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    const connect = () => {
-      source = new EventSource('/events');
-      source.onmessage = (message: MessageEvent<string>) => {
-        const next = JSON.parse(message.data) as State;
+    const close = openStream<State>({
+      onState(next) {
         // A restarted server has a new control token and perhaps new pages, so the page must reload.
         if (bootId.current && next.bootId !== bootId.current) return location.reload();
         bootId.current = next.bootId;
         receivedAt.current = performance.now();
         setIsLive(true);
         setState(next);
-      };
-      source.onerror = () => {
-        setIsLive(false);
-        // EventSource retries by itself unless the browser gave up on it. Then connect again.
-        // Not a reload: with the server down, a reload would leave an error page in OBS.
-        if (source.readyState !== EventSource.CLOSED) return;
-        source.close();
-        retry = setTimeout(connect, RECONNECT_MS);
-      };
-    };
-    connect();
+      },
+      onLost: () => setIsLive(false),
+    });
     // A wrong clock on this computer does not matter: only the time since the last message is measured here.
     const beat = setInterval(() => setBeat((count) => count + 1), CLOCK_MS);
     return () => {
-      source.close();
-      clearTimeout(retry);
+      close();
       clearInterval(beat);
     };
   }, []);
