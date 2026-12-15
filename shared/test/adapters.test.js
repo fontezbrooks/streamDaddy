@@ -437,6 +437,12 @@ for (const [mode, said] of [['ended', /stream has ended/], ['offline', /stream h
     await adapter.flush();
     adapter.setListening(false);
     assert.equal(statuses.at(-1).status, 'error', 'and it stays an error after the match: the next match is played without YouTube chat');
+    // Another match, or a Trapdoors round, opens. Asking again would be charged, and the answer would be the same.
+    adapter.setListening(true);
+    await pause();
+    assert.equal(fake.reads.length, reads, 'not asked again until the server is restarted');
+    assert.equal(statuses.at(-1).status, 'error');
+    await adapter.flush();
   });
 }
 
