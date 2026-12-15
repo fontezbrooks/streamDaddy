@@ -765,19 +765,42 @@ test('the network is cut during a vote and comes back: the round is replayed onc
   assert.equal(made.game.state.result.outcome, 'youtube');
 });
 
-test('the quota warning: the dashboard is told what a match costs, and warned before a match could run out', async (t) => {
+/** The app with YouTube chat connected and this many units already counted today. Finding the chat costs 1 more. */
+async function appWithUnitsUsed(t, used) {
   const quotaFile = tempFile('quota.json');
   const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(Date.now());
-  const snapshotWith = async (used) => {
-    writeFileSync(quotaFile, JSON.stringify({ day, used }));
-    const { adapter } = await withFakeYouTube(t, { quotaFile });
-    const made = await appWith(t, { adapters: [adapter] });
-    await until(async () => (await made.state()).chats.find((chat) => chat.platform === 'youtube').status === 'connected', 'YouTube chat to connect');
-    return made;
-  };
+  writeFileSync(quotaFile, JSON.stringify({ day, used }));
+  const { adapter } = await withFakeYouTube(t, { quotaFile });
+  const made = await appWith(t, { adapters: [adapter] });
+  await until(async () => (await made.state()).chats.find((chat) => chat.platform === 'youtube').status === 'connected', 'YouTube chat to connect');
+  return made;
+}
 
-  const fresh = await snapshotWith(0);
-  assert.equal((await fresh.state()).youtubeNote, null, 'Trapdoors has its own warning');
+test('Trapdoors says what its own join countdown costs of the YouTube allowance, how many rounds are left, and warns when it is low', async (t) => {
+  const fresh = await appWithUnitsUsed(t, 0);
+  const early = await fresh.state();
+  // Default: a 60 s join countdown, one connection every 10 s, 5 units each. Chat is not read during the round itself.
+  assert.equal(early.youtubeNote, 'YouTube chat: this app has used about 1 of YouTube\'s 10,000 free units today. A round uses about 30, or 150 when the countdown runs 5 times because too few players join. That is enough for about 333 more rounds today.');
+  assert.equal(early.youtubeWarning, null);
+  await fresh.send('settings', { joinSeconds: 120, roundSeconds: 3600 });
+  assert.match((await fresh.state()).youtubeNote, /A round uses about 60, or 300 when .* about 166 more rounds today\.$/, 'it follows the countdown, not the round length');
+  await fresh.send('settings', { game: 'rps' });
+  assert.match((await fresh.state()).youtubeNote, /A match of one round uses about 35, or 65 /, 'and a match keeps its own figures');
+
+  const enough = await appWithUnitsUsed(t, 9_849);
+  assert.equal((await enough.state()).youtubeWarning, null, 'exactly enough for the longest wait for players');
+
+  const late = await appWithUnitsUsed(t, 9_950);
+  await late.send('settings', { auto: true, joinSeconds: 300 });
+  const warned = await late.state();
+  assert.equal(warned.youtubeWarning, 'YouTube\'s free daily allowance is nearly used up: about 49 units are left by this app\'s count, and a round can use 750. If it runs out during a round, YouTube chat drops out. It resets at midnight Pacific time.', 'this comes before the warning about auto rounds');
+  assert.match(warned.youtubeNote, /about 0 more rounds today/);
+  await late.send('settings', { auto: false, joinSeconds: 60 });
+  assert.match((await late.state()).youtubeNote, /about 1 more round today/);
+});
+
+test('the quota warning: the dashboard is told what a match costs, and warned before a match could run out', async (t) => {
+  const fresh = await appWithUnitsUsed(t, 0);
   await fresh.send('settings', { game: 'rps' });
   const early = await fresh.state();
   // Finding the chat cost 1 unit. Defaults: a 30 s join, then a 20 s vote, an 8 s lock and 3 s for late votes. One connection every 10 s.
@@ -792,13 +815,13 @@ test('the quota warning: the dashboard is told what a match costs, and warned be
   await fresh.send('settings', { pointsToWin: 3 });
   assert.match((await fresh.state()).youtubeNote, /A match to 3 points uses about 75 to 115, or up to 265 /);
 
-  const longer = await snapshotWith(9_900);
+  const longer = await appWithUnitsUsed(t, 9_900);
   await longer.send('settings', { game: 'rps' });
   assert.equal((await longer.state()).youtubeWarning, null, 'enough for the longest match to one point');
   await longer.send('settings', { pointsToWin: 2 });
   assert.match((await longer.state()).youtubeWarning, /about 99 units are left by this app's count, and a match can use 165/);
 
-  const late = await snapshotWith(9_950);
+  const late = await appWithUnitsUsed(t, 9_950);
   await late.send('settings', { game: 'rps' });
   const warned = await late.state();
   assert.equal(warned.youtubeWarning, 'YouTube\'s free daily allowance is nearly used up: about 49 units are left by this app\'s count, and a match can use 65. If it runs out during a match, YouTube chat drops out. It resets at midnight Pacific time.');
