@@ -11,6 +11,7 @@
     "test": "node --test",
     "build": "bun run --cwd games/rock-paper-scissors build",
     "fake-twitch": "node shared/dev/fake-twitch.js",
-    "fake-youtube": "node shared/dev/fake-youtube.js"
+    "fake-youtube": "node shared/dev/fake-youtube.js",
+    "test-hidden-votes": "node shared/dev/hidden-votes.js"
   }
 }
