@@ -228,6 +228,7 @@ function setUpDashboard() {
 
 const render = { dashboard: renderDashboard, full: renderFull, overlay: renderOverlay }[view];
 let bootId = null;
+let shownGame = null;
 
 function setConnected(connected) {
   document.body.dataset.conn = connected ? 'ok' : 'lost';
@@ -241,6 +242,10 @@ function connect() {
     // A restarted server has a new control token, so the dashboard must reload.
     if (bootId && state.bootId !== bootId && view === 'dashboard') return location.reload();
     bootId = state.bootId;
+    // The Game setting changed. /full and /overlay are answered with the selected game's page, so load it.
+    // Only on a change: if the other game's pages are not built, this page is served again and stays blank.
+    if (shownGame && state.game !== shownGame && view !== 'dashboard') return location.reload();
+    shownGame = state.game;
     setConnected(true);
     // The Game setting picked another game: these pages show nothing of it.
     const otherGame = state.game !== 'trapdoors';

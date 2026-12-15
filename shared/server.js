@@ -3,7 +3,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createGame, checkSettings, MIN_ROUND_MS, WINNER_PAUSE_MS } from '../games/trapdoors/game.js';
 import { createRps, checkSettings as checkRpsSettings, SIDES } from '../games/rock-paper-scissors/rps.js';
 import { createSimulator } from './adapters/simulator.js';
@@ -26,6 +26,9 @@ const PUBLIC_DIR = new URL('games/trapdoors/public/', REPO_ROOT);
 const RPS_DIR = new URL('games/rock-paper-scissors/web/dist/', REPO_ROOT);
 const RPS_ASSET = /^\/rps\/assets\/([\w-]+\.(js|css))$/;
 const ASSET_TYPES = { js: 'text/javascript', css: 'text/css' };
+// The addresses a streamer put in OBS. They show the selected game's page, so they never have to change.
+const STAGE_PATHS = ['/full', '/overlay'];
+const NOT_RPS = 'Rock paper scissors is not the selected game.';
 const RPS_NOT_BUILT = 'The rock paper scissors page is not built yet. In the top folder of the repo run: bun install, then bun run build.';
 /** The Game setting. The server names each game it runs; there is no plugin system. */
 const GAME_NAMES = ['trapdoors', 'rps'];
@@ -128,8 +131,10 @@ function youtubeWarning(settings, chats) {
  *   twitch?: {auth: ReturnType<typeof createTwitchAuth>, adapter?: import('./adapters/simulator.js').ChatAdapter}}} [options]
  *   settings are Trapdoors' starting values; settingsFile, when given, is where the dashboard's changes are kept.
  *   twitch.auth is the Connect Twitch sign-in; twitch.adapter is the chat adapter it switches on and off.
+ *   rpsDir is the folder of rock paper scissors' built pages (tests).
  */
-export function createApp({ token = randomBytes(24).toString('hex'), seed, settings, settingsFile, adapters = [], twitch } = {}) {
+export function createApp({ token = randomBytes(24).toString('hex'), seed, settings, settingsFile, adapters = [], twitch, rpsDir = RPS_DIR } = {}) {
+  const rpsFiles = rpsDir instanceof URL ? rpsDir : pathToFileURL(`${rpsDir}/`);
   const saved = savedSettings(settingsFile);
   const games = { trapdoors: createGame({ seed, ...settings, ...saved.trapdoors }), rps: createRps({ seed, ...saved.rps }) };
   /** The Game setting: the one game that hears chat, runs on the clock and is sent to the pages. */
@@ -237,6 +242,9 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
       simulator.vote();
       return { ok: true };
     },
+    // The one request that tells the split before the reveal. Like every action it needs the control token,
+    // which no page shown on stream has. It reads the votes and changes nothing, so the pages are sent nothing.
+    split: () => (active === 'rps' ? { ok: true, data: games.rps.split() } : { ok: false, error: NOT_RPS }),
     'sim-say': ({ name, text, side }) => {
       if (!sideOk(side)) return { ok: false, error: BAD_SIDE };
       if (!field(name).trim()) return { ok: false, error: 'Give the fake chatter a name.' };
@@ -275,11 +283,15 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
     req.on('close', () => clients.delete(res));
   }
 
+  /** One of rock paper scissors' built files, or null when it is not there. */
+  const rpsFile = (name) => readFile(new URL(name, rpsFiles), 'utf8').catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+
   async function handleRpsFile(res, asset) {
-    const content = await readFile(new URL(asset ? `assets/${asset[1]}` : 'index.html', RPS_DIR), 'utf8').catch((error) => {
-      if (error.code !== 'ENOENT') throw error;
-      throw new HttpError(404, asset ? 'Not found.' : RPS_NOT_BUILT);
-    });
+    const content = await rpsFile(asset ? `assets/${asset[1]}` : 'index.html');
+    if (content === null) throw new HttpError(404, asset ? 'Not found.' : RPS_NOT_BUILT);
     // The page is a dashboard, so it carries the control token, like Trapdoors' dashboard.
     const body = asset ? content : content.replaceAll(TOKEN_PLACEHOLDER, token);
     send(res, 200, body, { 'Content-Type': `${asset ? ASSET_TYPES[asset[2]] : 'text/html'}; charset=utf-8` });
@@ -288,6 +300,12 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
   async function handleFile(res, path) {
     const asset = RPS_ASSET.exec(path);
     if (path === '/rps' || asset) return handleRpsFile(res, asset);
+    if (active === 'rps' && STAGE_PATHS.includes(path)) {
+      // Sent as it is: a page shown on stream never gets the control token.
+      const stage = await rpsFile('stage.html');
+      if (stage !== null) return send(res, 200, stage, { 'Content-Type': 'text/html; charset=utf-8' });
+      // Not built: the Trapdoors page below answers instead, and shows nothing while another game is selected.
+    }
     if (!Object.hasOwn(FILES, path)) throw new HttpError(404, 'Not found.');
     const [name, type] = FILES[path];
     const content = await readFile(new URL(name, PUBLIC_DIR), 'utf8');
