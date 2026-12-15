@@ -410,6 +410,28 @@ test('YouTube adapter: a connection that ends with an error after it pushed is a
   assert.equal(texts(messages).length, 2);
 });
 
+test('YouTube adapter: a refusal inside an answer that was opened counts like any refusal', async (t) => {
+  const { fake, messages, statuses, heard } = await listeningTo(t);
+  fake.say('Ada', '!rock', T0 + 1_000);
+  await heard(1);
+  fake.openingError = [400, 'pageTokenInvalid', 'The page token is not valid.'];
+  fake.hangUp();
+  await until(() => fake.reads.length === 3 && fake.open === 1, 'a connection with no page token');
+  assert.deepEqual(fake.reads.map((read) => read.params.pageToken), [undefined, '1', undefined]);
+  // The deadline the docs name is an end like any other, also in a quiet chat.
+  fake.openingError = [504, 'deadlineExceeded', 'Deadline exceeded'];
+  fake.hangUp();
+  await until(() => fake.reads.length === 5 && fake.open === 1, 'the connection after the deadline');
+  assert.ok(paths(fake.reads).every((path) => path === STREAM));
+  fake.openingError = [403, 'forbidden', 'Not here'];
+  fake.hangUp();
+  fake.say('Bea', '!paper', T0 + 2_000);
+  await heard(2);
+  assert.equal(fake.reads.at(-1).path, LIST, 'and the old reads take over');
+  assert.match(statuses.at(-1).detail, /HTTP 403, forbidden/);
+  assert.deepEqual(texts(messages), ['Ada !rock', 'Bea !paper']);
+});
+
 test('YouTube adapter: a page is read whole however it is cut up on the way, and a message handed over twice counts once', async (t) => {
   const page = (token, ...items) => ({ nextPageToken: token, items });
   const typed = (id, text) => ({ ...ytItem({ snippet: { textMessageDetails: { messageText: text } } }), id });
@@ -506,6 +528,30 @@ test('YouTube adapter: a quiet chat holds up the wait after the lock by 1.5 seco
   pass(1);
   await wait.done;
   assert.equal(fake.reads.length, 2);
+});
+
+test('YouTube adapter: the wait after the lock goes on while YouTube has not answered the next connection', async (t) => {
+  let isHeld = false;
+  let letGo;
+  const fetch = async (...args) => {
+    const response = await globalThis.fetch(...args);
+    if (isHeld) await new Promise((resolve) => { letGo = resolve; });
+    return response;
+  };
+  const { fake, adapter, messages, pass } = await listeningTo(t, { fetch });
+  pass(58_000);
+  const wait = waitingOn(adapter);
+  pass(2_000);
+  isHeld = true;
+  fake.hangUp();
+  fake.say('Cy', '!scissors', T0 + 57_000);
+  await until(() => letGo, 'the answer on its way');
+  pass(4_000);
+  await pause();
+  assert.equal(wait.isOver, false, 'it has not been open for a moment yet');
+  letGo();
+  await wait.done;
+  assert.deepEqual(texts(messages), ['Cy !scissors']);
 });
 
 test('YouTube adapter: the wait after the lock is over at once when nothing is being read', async (t) => {
