@@ -7,7 +7,7 @@ This repo is a home for several games. Each game has its own folder under `games
 | Game | State |
 |---|---|
 | **Trapdoors** | Built. It is the game that runs today, and everything below describes it. |
-| **Rock paper scissors**, Twitch chat against YouTube chat, or one chat against the streamer | The rules, the full view and the overlay are built. A match can be played with fake chatters, and with one real chat against the streamer. Votes from real YouTube chat are not built. See [Rock paper scissors](#rock-paper-scissors) and the [spec](docs/specs/rock-paper-scissors.md). |
+| **Rock paper scissors**, Twitch chat against YouTube chat, or one chat against the streamer | The rules, the full view and the overlay are built. A match can be played with fake chatters, with one real chat against the streamer, and with Twitch chat against YouTube chat. YouTube chat has only been tried against a local stand-in, never on a real stream. See [Rock paper scissors](#rock-paper-scissors) and the [spec](docs/specs/rock-paper-scissors.md). |
 
 In Trapdoors the streamer presses **Open round**, viewers type `!join` while a countdown runs, the round starts and plays itself, and one winner is announced.
 
@@ -98,8 +98,85 @@ What to know before you try it:
 - **You can read your own chat.** The chat's votes are ordinary chat messages, and so is the split behind **Show the split**. To play fair, pick before you look.
 - **If you pick and nobody in chat votes, you take the point.** If you do not pick and nobody votes, the round does not count and is played again; the second such round in a row ends the match.
 - **The kind of match is fixed when it opens.** If a chat connects or drops during a match, the match stays what it was. The next **Open match** or **Rematch** decides again. Auto rematch plays the same kind again.
-- **Only Twitch chat can play you for now.** YouTube chat is read only while joining is open, so YouTube viewers can join but not vote until real YouTube votes are built.
+- **YouTube chat can play you too.** With only YouTube chat connected, the match is YouTube chat against you, on the right in red. See [what you need for YouTube](#what-you-need-for-youtube).
+- **If the chat drops,** see [If a chat drops during a match](#if-a-chat-drops-during-a-match).
 - **To try it with no chat at all:** set **Kind of match** to **One chat against you**, press **Open match**, then **Add 5 to Twitch chat** and **Fake votes**. **Two chats** in the same list plays fake chatters against each other while your real Twitch chat is connected.
+
+#### Twitch chat against YouTube chat
+
+With both chats connected when you press **Open match**, Twitch chat plays YouTube chat. Viewers on both sites type the same things: `!join`, then `!rock`, `!paper` or `!scissors`.
+
+##### What you need for YouTube
+
+- A Google Cloud project with **YouTube Data API v3** switched on, and an **API key** from it. No Google sign-in is used. The steps are under [YouTube](#youtube-built-not-run-live).
+- A **public** live stream that is **already live**, and its video id.
+- Both in `.env`, then a restart of `npm start`. The video id is new for every stream, so this is done once per stream, after going live.
+- The key's free allowance: 10,000 units a day. A match of one round uses about 65, so about 150 matches a day. The dashboard keeps count and warns you: see [the quota](#the-quota-and-the-warning).
+
+**A first real match with both chats**, step by step:
+
+1. Go live on both sites. Copy the YouTube video id (the part after `v=` in the watch address) into `.env` as `YOUTUBE_VIDEO_ID`, next to `YOUTUBE_API_KEY`.
+2. Get the new pages: in the top folder of the repo run `bun install`, then `bun run build`.
+3. Run `npm start`. Your saved Twitch sign-in connects by itself.
+4. Open `http://127.0.0.1:4747/rps` and press **Switch to rock paper scissors** if it asks.
+5. Read the line under the match buttons. It must say **Connected chats: Twitch chat, YouTube chat.** If YouTube chat is missing, the page says why on the next line ("YouTube chat is not connected: …"). The usual reasons: the stream was not live yet when the server started, or the video id is the last stream's. Fix `.env` and restart.
+6. Read the line that starts **YouTube chat: this app has used…**. It says what a match costs and how many more matches today's allowance covers.
+7. Leave **Kind of match** on **Decided by the connected chats**. Keep the dashboard and both chat boxes off the stream.
+8. Press **Open match**. Viewers have 30 seconds to type `!join`. One on each side is enough. YouTube names can take about 5 seconds to show: YouTube chat is read every few seconds, not pushed.
+9. The vote opens for 20 seconds. Both chats type `!rock`, `!paper` or `!scissors`, as often as they like; the last one counts. The YouTube count moves in steps, with each read.
+10. When the clock ends the fists pump for 8 seconds. Late votes still count on both sites.
+11. Then the game reads YouTube chat one more time, so that votes typed in time and handed over late are in. The pages keep saying "Locking in…" for up to about 5 seconds more. This is normal.
+12. The reveal: both hands open, with the verdict and each side's split. A draw is replayed with a 10-second clock, twice at most.
+13. Press **Rematch** for another one.
+
+What to know before you try it:
+
+- **A YouTube vote counts by the time it was typed,** which YouTube tells the game with each message. A vote typed after the lock ended does not count, even if it arrives during the last read.
+- **YouTube viewers see the stream later than they type.** The 8 seconds of grace are for that. If your YouTube delay is longer, raise **Grace for stream delay**.
+- **This computer's clock should be right.** YouTube's send times are compared with it. A clock that is seconds off cuts YouTube votes off that much early or late.
+- **Members-only and private chats cannot be read** with an API key.
+
+##### If a chat drops during a match
+
+A chat has dropped when it was connected in this match and is not when the lock ends. The dashboard says which chat and why.
+
+- **It had votes in:** they stand and the round is played.
+- **It had no votes in:** the round is played again, once, with the full vote time. Nothing of the thrown-away round is shown. The pages on stream say "Replay: a chat dropped".
+- **It is still down at the end of that replay, with no votes:** the match ends with a notice and no winner, and auto rematch is switched off.
+- **Against you** it is the same: your pick does not take the point from a chat that dropped.
+
+What happens next depends on why YouTube chat dropped. If the network failed or YouTube had a fault, the game keeps trying while the match is on, and the next match tries again. If the quota is used up, the stream has ended or the key is refused, the game stops asking and YouTube chat stays "not connected" until you restart the server. Until then, with Twitch connected, **Open match** gives you Twitch chat against you.
+
+##### The quota and the warning
+
+Reading YouTube chat costs quota: 5 units a read, from Google's free 10,000 a day. The game reads only from the moment joining opens to the end of the lock, and once more after it.
+
+| | Reads | Units |
+|---|---|---|
+| Joining, 30 seconds | 6 | 30 |
+| The vote and the lock, 28 seconds | 6 | 30 |
+| The read after the lock | 1 | 5 |
+| **A match of one round** | **13** | **65** |
+| Each draw replay (10 seconds and the lock) | 5 | 25 |
+| A match with both replays | 23 | 115 |
+
+That is about 150 one-round matches a day. The figures are for the default times and a read every 5 seconds, and are arithmetic: they have not been measured on a real stream.
+
+YouTube does not tell the game how much is left, so the game counts what it uses and keeps the count for the day in `.streamdaddy-youtube-quota.json` in the top folder of the repo. A restart keeps the count. The day ends at midnight Pacific time, when YouTube gives a new allowance. The dashboard always shows the count, and warns when what is left is less than the longest match:
+
+![The dashboard warns that the allowance is nearly used up](docs/rps-dashboard-quota-warning.png)
+
+(The picture is from the local stand-in for YouTube, started with 9,900 units already counted.)
+
+The count only knows this game. If another program uses the same key, or the count file is deleted, the warning comes late. When the allowance really runs out, YouTube chat drops out of the match (the rule above) and the dashboard says "YouTube's free daily allowance is used up". Twitch chat is not affected.
+
+##### Try YouTube chat against a stand-in
+
+```sh
+npm run fake-youtube
+```
+
+This starts the game on port 4749 with a local stand-in for YouTube's chat: no key, no stream, nothing sent to YouTube. It prints links that type `!join` or a vote as a named viewer, use up the quota, end the stream, cut the network and put it right again. Twitch chat's side is played by fake chatters: set **Kind of match** to **Two chats**. `USED=9900 npm run fake-youtube` starts with 9,900 units already counted, to see the warning.
 
 The dashboard at `/rps` shows the overlay as viewers see it, and the stages as text. Its **Show the split** button shows the votes per hand while a vote is on. It asks the server only after the click, with the dashboard's control token, and it is not saved: every load of the dashboard starts with the split hidden. Leave it hidden if the dashboard can be seen on stream, and hide any chat box on stream while a vote is open.
 
@@ -264,9 +341,9 @@ Uses the YouTube Data API v3 `liveChatMessages.list`, which can read a public li
    ```
 4. Restart after the stream is live. The video id changes for every stream.
 
-Known limits: each read of chat costs 5 of the default 10,000 quota units a day, so the adapter only reads chat while joining is open (about 60 units for a one-minute join window if YouTube asks for a 5-second wait between reads). It works for public chats only; members-only chats need OAuth, which is not built.
+Known limits: each read of chat costs 5 of the default 10,000 quota units a day (checked against Google's price list on 15 December 2026), so the adapter only reads chat while a game needs it. In Trapdoors that is while joining is open (about 60 units for a one-minute join window if YouTube asks for a 5-second wait between reads). In rock paper scissors it is from the join to the end of the lock: see [the quota and the warning](#the-quota-and-the-warning). It works for public chats only; members-only chats need OAuth, which is not built. The API key is sent to YouTube only: it is never in a log, an error message, a page or the count file.
 
-How long the 10,000 units last depends on how much of the time joining is open:
+For Trapdoors, how long the 10,000 units last depends on how much of the time joining is open:
 
 | Use | Joining is open | Lasts about |
 |---|---|---|
@@ -286,6 +363,7 @@ Kick's official API delivers chat messages only as webhooks to a public internet
 - Control actions (open, start, end, settings, simulator, Connect Twitch, Disconnect) need a secret token that only the dashboard page carries, a new one each time the server starts. A request that names another website as its origin is refused even with the token. Pages cannot be put in a frame.
 - Chat names and text are treated as untrusted. Names are cut to 24 characters with control characters removed, text to 200 characters, and the pages write them as plain text, never as HTML.
 - Secrets are read from the environment. `.env` is in `.gitignore`. The only Twitch value in the code is the public client ID.
+- The YouTube API key goes to YouTube and nowhere else. Errors shown on the dashboard are the game's own words, never the request address, which holds the key.
 - The Twitch sign-in is kept in one private file in your own settings folder and never sent to a page. The sign-in code is given only to the dashboard, not to the full view or the overlay.
 
 ## What has and has not been run live
@@ -301,12 +379,15 @@ Run, in a real browser, with the simulator:
 - Rock paper scissors' full view at 1920×1080 and overlay at 400×300, one match with 5 fake chatters a side and the default times: joining, a vote, the lock, a draw, its replay, a round Twitch chat won and match over. In the lock both fists had the same three-beat pump on both pages, and neither page showed a clock. The dashboard asked for the split only after **Show the split** was clicked and stopped when it was hidden again. With reduced motion switched on in the browser, the dashboard's copy of the overlay did not move. The game was switched to Trapdoors and back with both pages open: each loaded the other game by itself, and a Trapdoors round showed on the same two addresses.
 - From a fresh copy of the repo with nothing installed and nothing built: the tests passed, a Trapdoors round was played, and `/rps` said what to run. This was done again after chat against the streamer was built.
 - Rock paper scissors, one chat against the streamer, with fake chatters and short times, on the dashboard, the full view and the overlay: a match with a pick, changed during the lock; a match where nobody picked and the house did; and a match where the streamer picked and the chat did not vote. After a click on a hand the three pick buttons were the same, mark for mark, whichever hand was clicked, the focus was on the status line and not on a button, and a reload of the dashboard said "Picked" and nothing more. Then one round of two chats, which looked as before.
+- Rock paper scissors with YouTube chat, against the local stand-in for YouTube (`npm run fake-youtube`), Twitch chat's side played by fake chatters, on the dashboard and the full view: a whole match in which three YouTube viewers typed paper 2 seconds before the lock ended and all three were counted at the reveal; a match in which the network was cut during the vote, with the dashboard saying why, the round replayed with "Replay: a chat dropped" on the pages, and the match ended with its notice; the next match, which found YouTube chat again; the quota used up during a match; and the warning with 9,900 units counted.
 - Rock paper scissors' pages in the cases not looked at before: a side that did not vote, a round nobody voted in and its replay, and a match with no winner after three draws.
 - Rock paper scissors, one match with 5 fake chatters a side and the default times, on its page at `/rps`: joining, a vote, a draw, its replay, a round nobody voted in, and a round Twitch chat won. The public event stream was recorded from start to finish: none of the 27 messages sent during a vote or a lock named a hand or held a result. Then back to Trapdoors on its own dashboard, where a round opened, started and ended as before.
 
 Not run live:
 
-- **Rock paper scissors with real chat.** Only fake chatters have played it, in both kinds of match. Twitch chat reaches the game during a vote; YouTube chat is still read only while joining is open, so YouTube viewers cannot vote yet. A match against the streamer with a real connected chat has run in the tests only, with a stand-in for the chat connection.
+- **Rock paper scissors with real chat.** Only fake chatters and stand-ins have played it, in both kinds of match. No real Twitch viewer and no real YouTube viewer has voted. A match of real Twitch chat against real YouTube chat has never been played.
+- **Rock paper scissors with real YouTube.** Everything about YouTube chat in a match (reading during the vote, the read after the lock, send times, a dropped chat, a used-up quota, an ended stream) has run only against a local stand-in built from Google's documentation. How long YouTube really asks the game to wait between reads, how late its messages really arrive, and whether 8 seconds of grace is enough, are not known. The quota figures are arithmetic.
+- **A match of Twitch chat against YouTube chat with both connected.** In the tests the two sides were a stand-in each. In the browser Twitch chat's side was fake chatters.
 - **Twitch.** Fontez connected his own channel with the button and one `!join` registered. Token renewal, the 4-hour and 30-day expiries and every failure message have run against the local fake of Twitch only. No timed or auto round has run with real Twitch chat.
 - **YouTube adapter.** Tested only against messages copied from YouTube's documentation and fake connections. It has never read a real live chat, and the quota figures above are arithmetic, not measurements.
 - **The sign-in move.** Run against made-up files only, on macOS. Not run on Windows or Linux.
@@ -320,6 +401,7 @@ Not run live:
 ```
 package.json                 start and test commands; the workspaces list
 .env, .streamdaddy-settings.json   yours, git-ignored, read from this top folder
+.streamdaddy-youtube-quota.json    the game's count of today's YouTube quota, git-ignored
 
 shared/                      what every game uses
   server.js                  HTTP server, live updates, control protection, saved settings, start-up
@@ -328,6 +410,7 @@ shared/                      what every game uses
   rng.js                     seedable random source
   rules.js                   what every game's rules use: name cleaning, the chat message check, the settings check
   dev/fake-twitch.js         a local stand-in for Twitch, for tests and for trying the button
+  dev/fake-youtube.js        a local stand-in for YouTube's chat, for tests and for trying a match
   test/                      node:test suites for the above
 
 games/
