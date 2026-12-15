@@ -5,8 +5,8 @@ import { createTwitchAdapter, parseTwitchFrame } from '../adapters/twitch.js';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createYouTubeAdapter, parseYouTubeItem, unitsFor, quotaDay } from '../adapters/youtube.js';
-import { startFakeYouTube, steppedSleep } from '../dev/fake-youtube.js';
+import { createYouTubeAdapter, parseYouTubeItem, unitsFor, quotaDay, quotaHours, LAST_WAIT_SECONDS } from '../adapters/youtube.js';
+import { startFakeYouTube } from '../dev/fake-youtube.js';
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 /** Long enough for a request to the stand-in to have been made, if one was going to be. */
@@ -299,41 +299,6 @@ test('YouTube items that are not text messages are ignored', () => {
   assert.equal(parseYouTubeItem(null), null);
 });
 
-test('YouTube adapter polls only while listening and skips chat history', async () => {
-  const calls = [], messages = [], statuses = [];
-  const pages = [
-    { pollingIntervalMillis: 1, nextPageToken: 'P2', items: [
-      ytItem({ snippet: { publishedAt: '2026-12-14T09:59:00.000Z' }, authorDetails: { channelId: 'UCold', displayName: 'Old' } }),
-      ytItem(),
-    ] },
-    { pollingIntervalMillis: 1, nextPageToken: 'P3', items: [ytItem({ authorDetails: { channelId: 'UCnew', displayName: 'Bea' } })] },
-  ];
-  let adapter;
-  const fetch = async (url) => {
-    const u = new URL(url);
-    calls.push(u);
-    if (u.pathname.endsWith('/videos')) return json({ items: [{ liveStreamingDetails: { activeLiveChatId: 'CHAT' } }] });
-    const page = pages.shift();
-    if (!pages.length) adapter.setListening(false);
-    return json(page);
-  };
-  adapter = createYouTubeAdapter({ apiKey: 'KEY', videoId: 'VID' }, { fetch, now: () => Date.parse('2026-12-14T10:00:00.000Z'), sleep: async () => {} });
-  await adapter.start((m) => messages.push(m), (s) => statuses.push(s.status));
-  assert.equal(calls.length, 1, 'no chat polling before joining opens');
-  assert.equal(calls[0].searchParams.get('id'), 'VID');
-
-  await adapter.setListening(true);
-  assert.deepEqual(messages.map((m) => m.displayName), ['Ada', 'Bea']);
-  const polls = calls.slice(1);
-  assert.equal(polls.length, 2);
-  assert.equal(polls[0].pathname, '/youtube/v3/liveChat/messages');
-  assert.equal(polls[0].searchParams.get('liveChatId'), 'CHAT');
-  assert.equal(polls[0].searchParams.get('part'), 'snippet,authorDetails');
-  assert.equal(polls[0].searchParams.get('pageToken'), null);
-  assert.equal(polls[1].searchParams.get('pageToken'), 'P2');
-  assert.ok(statuses.includes('connected'));
-});
-
 test('YouTube adapter reports a video with no live chat, without leaking the key', async () => {
   const statuses = [];
   const fetch = async () => json({ items: [{ liveStreamingDetails: {} }] });
@@ -343,97 +308,236 @@ test('YouTube adapter reports a video with no live chat, without leaking the key
   assert.ok(!JSON.stringify(statuses).includes('SECRETKEY'));
 });
 
-test('YouTube quota: how many hours the free 10,000 units last', async () => {
-  const { quotaHours } = await import('../adapters/youtube.js');
-  // 5 units a read, a read every 5 seconds while joining is open.
-  assert.equal(quotaHours(60, 60).toFixed(2), '2.78'); // joining never closes
-  assert.equal(quotaHours(60, 130).toFixed(1), '6.0'); // 1 min joining, 1 min round, 10 s winner
-  assert.equal(quotaHours(60, 370).toFixed(1), '17.1'); // 5 minute rounds
+test('YouTube quota: how many hours the free 10,000 units last', () => {
+  // 5 units a connection, and YouTube closes one after about 10 seconds.
+  assert.equal(quotaHours(60, 60).toFixed(2), '5.56'); // joining never closes
+  assert.equal(quotaHours(60, 130).toFixed(1), '12.0'); // 1 min joining, 1 min round, 10 s winner
+  assert.equal(quotaHours(60, 370).toFixed(1), '34.3'); // 5 minute rounds
+  assert.equal(quotaHours(60, 130, 5_000).toFixed(1), '6.0', 'half as long when YouTube does not push and is read every 5 seconds');
 });
 
 // --- YouTube against the local stand-in for its API (shared/dev/fake-youtube.js) ---
 
 const KEY = 'SECRETKEY';
 const T0 = Date.parse('2026-12-15T18:00:00.000Z');
+const STREAM = '/youtube/v3/liveChat/messages/stream';
+const LIST = '/youtube/v3/liveChat/messages';
 
-/** The real adapter reading the stand-in, started and listening. The test moves each read on with `step()`. */
-const listeningTo = async (t, deps = {}) => {
+/**
+ * The real adapter connected to the stand-in, started and listening. Its clock moves only with `pass()`. Its waits are
+ * over at once and are kept in `waits`.
+ */
+const listeningTo = async (t, { mode = 'ok', ...deps } = {}) => {
   const fake = await startFakeYouTube();
   t.after(() => fake.close());
-  const stepped = steppedSleep();
-  const messages = [], statuses = [];
-  const adapter = createYouTubeAdapter({ apiKey: KEY, videoId: 'VID' }, { apiUrl: fake.apiUrl, sleep: stepped.sleep, now: () => T0, ...deps });
+  let clock = T0;
+  const messages = [], statuses = [], waits = [];
+  const sleep = (ms) => new Promise((resolve) => { waits.push(ms); setTimeout(resolve, 1); });
+  const adapter = createYouTubeAdapter({ apiKey: KEY, videoId: 'VID' }, { apiUrl: fake.apiUrl, sleep, now: () => clock, ...deps });
   t.after(() => adapter.stop());
   await adapter.start((message) => messages.push(message), (status) => statuses.push(status));
+  assert.equal(fake.reads.length, 0, 'nothing is read before a game listens');
+  fake.mode = mode;
   adapter.setListening(true);
-  await stepped.asleep();
-  return { fake, adapter, messages, statuses, ...stepped };
+  if (mode === 'ok') await until(() => fake.open === 1, 'the connection');
+  /** YouTube closes the connection after it was open this long, and the adapter opens the next. */
+  const reconnect = async (openFor = 10_000) => {
+    const reads = fake.reads.length;
+    clock += openFor;
+    fake.hangUp();
+    await until(() => fake.reads.length === reads + 1 && fake.open === 1, 'the next connection');
+  };
+  const heard = (count) => until(() => messages.length >= count, `${count} messages`);
+  return { fake, adapter, messages, statuses, waits, reconnect, heard, pass: (ms) => { clock += ms; } };
 };
 const texts = (messages) => messages.map((message) => `${message.displayName} ${message.text}`);
+const paths = (reads) => reads.map((read) => read.path);
 
-test('YouTube adapter keeps reading while it is listening, and each message carries its send time', async (t) => {
-  const { fake, adapter, messages, step, release } = await listeningTo(t);
-  assert.equal(fake.reads.length, 1, 'the first read is at once');
+test('YouTube pushes messages over an open connection, and each one reaches the game at once with its send time', async (t) => {
+  const { fake, messages, heard } = await listeningTo(t);
   fake.say('Ada', '!join', T0 + 1_000);
-  await step();
+  await heard(1);
   fake.say('Ada', '!rock', T0 + 31_000);
   fake.say('Bea', '!paper', T0 + 32_000);
-  await step();
+  await heard(3);
   assert.deepEqual(texts(messages), ['Ada !join', 'Ada !rock', 'Bea !paper']);
   assert.deepEqual(messages.map((message) => message.sentAt), [T0 + 1_000, T0 + 31_000, T0 + 32_000]);
-  assert.deepEqual(fake.reads.map((read) => read.params.pageToken), [undefined, '0', '1'], 'each read asks only for what is new');
-  assert.ok(fake.reads.every((read) => read.params.maxResults === '2000'), 'the biggest page, so one read is always enough');
+  assert.equal(fake.reads.length, 1, 'all over one connection');
+  const [{ path, params }] = fake.reads;
+  assert.equal(path, STREAM);
+  assert.deepEqual(params, { liveChatId: 'FAKECHAT', part: 'snippet,authorDetails', maxResults: '2000', key: KEY });
+});
 
+test('YouTube adapter: what was typed before listening began is history and is skipped', async (t) => {
+  const { fake, adapter, messages, heard } = await listeningTo(t);
   adapter.setListening(false);
-  release();
+  fake.say('Old', '!join', T0 - 1);
+  fake.say('Ada', '!join', T0);
+  adapter.setListening(true);
+  await heard(1);
+  assert.deepEqual(texts(messages), ['Ada !join']);
+});
+
+test('YouTube adapter: when YouTube closes a connection the next one carries on, with nothing lost and nothing twice', async (t) => {
+  const { fake, messages, statuses, waits, reconnect, heard } = await listeningTo(t);
+  fake.say('Ada', '!rock', T0 + 1_000);
+  await heard(1);
+  // Typed in the gap: the connection has ended and the next is not open yet.
+  fake.hangUp();
+  fake.say('Bea', '!paper', T0 + 2_000);
+  await until(() => fake.open === 1, 'the next connection');
+  await heard(2);
+  await reconnect();
+  await reconnect();
+  fake.say('Cy', '!scissors', T0 + 25_000);
+  await heard(3);
+  assert.deepEqual(texts(messages), ['Ada !rock', 'Bea !paper', 'Cy !scissors']);
+  assert.deepEqual(fake.reads.map((read) => read.params.pageToken), [undefined, '1', '2', '2'], 'each asks only for what is new');
+  assert.deepEqual(statuses.map(({ status }) => status), ['connecting', 'connected'], 'a connection that ends is normal and is not shown');
+  assert.deepEqual(waits, [5_000], 'after one that was open for 10 seconds the next opens at once; after one that closed straight away it waits, so it never costs more than the old reads');
+});
+
+test('YouTube adapter: a connection that ends with an error after it pushed is an end like any other', async (t) => {
+  const { fake, messages, statuses, heard } = await listeningTo(t);
+  fake.say('Ada', '!rock', T0 + 1_000);
+  await heard(1);
+  fake.hangUp([504, 'DEADLINE_EXCEEDED', 'Deadline exceeded']);
+  await until(() => fake.reads.length === 2 && fake.open === 1, 'the next connection');
+  fake.say('Bea', '!rock', T0 + 2_000);
+  await heard(2);
+  assert.deepEqual(paths(fake.reads), [STREAM, STREAM]);
+  assert.equal(statuses.at(-1).status, 'connected');
+  assert.equal(texts(messages).length, 2);
+});
+
+test('YouTube adapter: a page is read whole however it is cut up on the way, and a message handed over twice counts once', async (t) => {
+  const page = (token, ...items) => ({ nextPageToken: token, items });
+  const typed = (id, text) => ({ ...ytItem({ snippet: { textMessageDetails: { messageText: text } } }), id });
+  const answer = `[${JSON.stringify(page('A', typed('1', '!rock }]{["\\" é 🪨')), null, 2)}\r\n,\r\n${JSON.stringify(page('B', typed('1', '!rock again'), typed('2', '!paper')))}]`;
+  const asked = [];
+  const body = (signal) => new ReadableStream({
+    start(controller) {
+      for (const byte of new TextEncoder().encode(answer)) controller.enqueue(Uint8Array.of(byte));
+      // Stays open until the adapter hangs up, like the real one.
+      signal.addEventListener('abort', () => controller.error(new Error('aborted')));
+    },
+  });
+  const fetch = async (url, { signal }) => {
+    asked.push(new URL(url));
+    return asked.length === 1 ? json({ items: [{ liveStreamingDetails: { activeLiveChatId: 'CHAT' } }] }) : new Response(body(signal));
+  };
+  const messages = [];
+  const adapter = createYouTubeAdapter({ apiKey: KEY, videoId: 'VID' }, { fetch, now: () => Date.parse('2026-12-14T10:00:00.000Z') });
+  t.after(() => adapter.stop());
+  await adapter.start((message) => messages.push(message), () => {});
+  adapter.setListening(true);
+  await until(() => messages.length === 2, 'the messages');
+  assert.deepEqual(messages.map(({ text }) => text), ['!rock }]{["\\" é 🪨', '!paper']);
+});
+
+test('YouTube adapter: a stopped or idle game holds no connection open and spends nothing', async (t) => {
+  const { fake, adapter } = await listeningTo(t);
+  const idle = async (what) => {
+    await until(() => fake.open === 0, `no connection ${what}`);
+    const reads = fake.reads.length;
+    const { used } = adapter.quota();
+    await pause();
+    assert.deepEqual([fake.reads.length, adapter.quota().used, fake.open], [reads, used, 0], what);
+  };
+  adapter.setListening(false);
+  await idle('when listening stops');
+  adapter.setListening(true);
+  await until(() => fake.open === 1, 'the connection');
+  adapter.stop();
+  await idle('when the server stops');
+});
+
+// --- the wait after the lock ---
+
+/** Asks for the wait after the lock, and says whether it is over. */
+const waitingOn = (adapter) => {
+  const wait = { isOver: false };
+  wait.done = adapter.flush().then(() => { wait.isOver = true; });
+  return wait;
+};
+
+test('YouTube adapter: the wait after the lock is 3 seconds on an open connection, and late votes are in by then', async (t) => {
+  const { fake, adapter, messages, heard, pass } = await listeningTo(t);
+  assert.equal(LAST_WAIT_SECONDS, 3);
+  const wait = waitingOn(adapter);
+  pass(2_000);
+  // Typed in time, delivered late, with the earlier send time.
+  fake.say('Cy', '!scissors', T0 - 500 + 1_000);
+  await heard(1);
+  pass(999);
   await pause();
-  assert.equal(fake.reads.length, 3, 'no reading once listening stops');
-});
-
-test('YouTube adapter: the read after the lock waits for a read that started after it was asked for', async (t) => {
-  const { fake, adapter, messages, step } = await listeningTo(t);
-  let isDone = false;
-  const last = adapter.flush().then(() => { isDone = true; });
-  // Typed in time, delivered late: YouTube lists it only now, with the earlier send time.
-  fake.say('Cy', '!scissors', T0 + 500);
-  await flush();
-  assert.equal(isDone, false, 'the reads before it was asked for do not count');
-  await step();
-  await last;
+  assert.equal(wait.isOver, false);
+  pass(1);
+  await wait.done;
   assert.deepEqual(texts(messages), ['Cy !scissors']);
-  assert.equal(messages[0].sentAt, T0 + 500);
-  assert.equal(fake.reads.length, 2, 'one more read, not more');
+  assert.equal(fake.reads.length, 1, 'it costs no extra read');
 });
 
-test('YouTube adapter: the read after the lock does not hang when nothing is being read', async (t) => {
-  const { fake, adapter, release } = await listeningTo(t);
+test('YouTube adapter: when the connection ends during the wait after the lock, the next one is waited for', async (t) => {
+  const { fake, adapter, messages, heard, pass } = await listeningTo(t);
+  pass(8_000);
+  const wait = waitingOn(adapter);
+  pass(2_900);
+  fake.hangUp();
+  await until(() => fake.reads.length === 2 && fake.open === 1, 'the next connection');
+  pass(200);
+  await pause();
+  assert.equal(wait.isOver, false, 'the next connection has said nothing yet: late votes may be on their way');
+  fake.say('Cy', '!scissors', T0 + 7_000);
+  await heard(1);
+  await wait.done;
+  assert.deepEqual(texts(messages), ['Cy !scissors']);
+});
+
+test('YouTube adapter: a quiet chat holds up the wait after the lock by 1.5 seconds at most', async (t) => {
+  const { fake, adapter, pass, reconnect } = await listeningTo(t);
+  pass(58_000);
+  const wait = waitingOn(adapter);
+  await reconnect(2_900);
+  // The new connection has nothing to hand over, and says nothing.
+  pass(1_499);
+  await pause();
+  assert.equal(wait.isOver, false);
+  pass(1);
+  await wait.done;
+  assert.equal(fake.reads.length, 2);
+});
+
+test('YouTube adapter: the wait after the lock is over at once when nothing is being read', async (t) => {
+  const { fake, adapter } = await listeningTo(t);
+  const stopped = waitingOn(adapter);
   adapter.setListening(false);
+  await stopped.done;
   await adapter.flush();
   adapter.setListening(true);
-  await until(() => fake.reads.length === 2, 'the first read of the new listening');
-  await pause();
+  await until(() => fake.open === 1, 'the connection');
+  const failed = waitingOn(adapter);
   fake.mode = 'quota';
-  const last = adapter.flush();
-  release();
-  await last;
+  await failed.done;
 });
+
+// --- what can go wrong ---
 
 for (const [mode, said] of [['ended', /stream has ended/], ['offline', /stream has ended/], ['quota', /daily allowance is used up.*midnight Pacific/]]) {
   test(`YouTube adapter, ${mode}: says so, stops reading and never shows the key`, async (t) => {
-    const { fake, adapter, messages, statuses, release } = await listeningTo(t);
+    const { fake, adapter, messages, statuses, heard } = await listeningTo(t);
     fake.say('Ada', '!rock', T0 + 1_000);
+    await heard(1);
     fake.mode = mode;
-    release();
     await until(() => statuses.at(-1).status === 'error', 'the error');
     assert.match(statuses.at(-1).detail, said);
     assert.doesNotMatch(JSON.stringify(statuses), new RegExp(KEY));
-    // A stream that went offline still hands over the page it came with.
-    assert.deepEqual(texts(messages), mode === 'offline' ? ['Ada !rock'] : []);
+    assert.deepEqual(texts(messages), ['Ada !rock']);
     const reads = fake.reads.length;
     fake.mode = 'ok';
-    release();
     await pause();
     assert.equal(fake.reads.length, reads, 'it does not keep asking: every request costs quota');
+    assert.equal(fake.open, 0);
     await adapter.flush();
     adapter.setListening(false);
     assert.equal(statuses.at(-1).status, 'error', 'and it stays an error after the match: the next match is played without YouTube chat');
@@ -446,64 +550,189 @@ for (const [mode, said] of [['ended', /stream has ended/], ['offline', /stream h
   });
 }
 
-test('YouTube adapter: a failure that may pass is forgotten when listening stops, so the next match tries YouTube chat again', async (t) => {
-  const { fake, adapter, messages, statuses, step } = await listeningTo(t);
+test('YouTube adapter, network down: says so, tries again, and carries on where it was', async (t) => {
+  const { fake, messages, statuses, heard } = await listeningTo(t);
+  fake.say('Ada', '!join', T0 + 1_000);
+  await heard(1);
   fake.mode = 'network';
-  await step();
-  assert.equal(statuses.at(-1).status, 'error');
+  await until(() => statuses.at(-1).status === 'error', 'the error');
+  assert.equal(statuses.at(-1).detail, 'Could not reach YouTube. Trying again.');
+  fake.say('Bea', '!rock', T0 + 2_000);
+  const reads = fake.reads.length;
+  await until(() => fake.reads.length > reads + 1, 'more tries');
+  assert.equal(statuses.filter(({ status }) => status === 'error').length, 1, 'said once, not with every try');
+  fake.mode = 'ok';
+  await heard(2);
+  assert.equal(statuses.at(-1).status, 'connected');
+  assert.deepEqual(texts(messages), ['Ada !join', 'Bea !rock'], 'nothing typed while it was down is lost');
+  assert.deepEqual([fake.reads.at(-1).path, fake.reads.at(-1).params.pageToken], [STREAM, '1']);
+  assert.doesNotMatch(JSON.stringify(statuses), new RegExp(`${KEY}|127\\.0\\.0\\.1`), 'no key and no address in what the dashboard is told');
+});
+
+test('YouTube adapter: a network that goes silent without closing anything is noticed, and nothing typed is lost', async (t) => {
+  const { fake, messages, statuses, heard } = await listeningTo(t, { maxOpenMs: 60 });
+  fake.say('Ada', '!join', T0 + 1_000);
+  await heard(1);
+  fake.mode = 'stalled';
+  fake.say('Bea', '!rock', T0 + 2_000);
+  await until(() => statuses.at(-1).status === 'error', 'the error');
+  assert.equal(statuses.at(-1).detail, 'Could not reach YouTube. Trying again.');
+  fake.mode = 'ok';
+  await heard(2);
+  assert.equal(statuses.at(-1).status, 'connected');
+  assert.deepEqual(texts(messages), ['Ada !join', 'Bea !rock']);
+});
+
+test('YouTube adapter: a failure that may pass is forgotten when listening stops, so the next match tries YouTube chat again', async (t) => {
+  const { fake, adapter, messages, statuses, heard } = await listeningTo(t);
+  fake.mode = 'network';
+  await until(() => statuses.at(-1).status === 'error', 'the error');
   adapter.setListening(false);
   assert.deepEqual(statuses.at(-1), { status: 'connected', detail: 'the last read failed; chat is read again when the next match opens' });
   fake.mode = 'ok';
-  const reads = fake.reads.length;
   adapter.setListening(true);
-  await until(() => fake.reads.length === reads + 1, 'the first read of the next match');
-  await pause();
   fake.say('Ada', '!join', T0 + 1_000);
-  await step();
+  await heard(1);
   assert.deepEqual(texts(messages), ['Ada !join']);
+  assert.deepEqual(statuses.at(-1), { status: 'connected', detail: 'reads chat while joining or a vote is open' });
+});
+
+test('YouTube adapter: a page token YouTube no longer takes is dropped, and nothing counts twice', async (t) => {
+  const { fake, messages, statuses, reconnect, heard } = await listeningTo(t);
+  fake.say('Ada', '!rock', T0 + 1_000);
+  await heard(1);
+  fake.isForgetful = true;
+  fake.hangUp();
+  fake.say('Bea', '!paper', T0 + 2_000);
+  await heard(2);
+  await reconnect();
+  assert.deepEqual(texts(messages), ['Ada !rock', 'Bea !paper']);
+  assert.deepEqual(fake.reads.map((read) => [read.path, read.params.pageToken]), [[STREAM, undefined], [STREAM, '1'], [STREAM, undefined], [STREAM, '2']]);
   assert.equal(statuses.at(-1).status, 'connected');
 });
 
-for (const mode of ['network', 'down']) {
-  test(`YouTube adapter, ${mode}: says so, tries again, and carries on where it was`, async (t) => {
-    const { fake, messages, statuses, step } = await listeningTo(t);
+// --- the way back to the old reads ---
+
+const OLD_READS = /would not push chat \(.*\), so it is read every few seconds in this match or round/;
+
+for (const [mode, why] of [['refused', /HTTP 403, forbidden/], ['silent', /it sent nothing/]]) {
+  test(`YouTube adapter, push ${mode}: goes back to the old reads for this match by itself, and the next match tries again`, async (t) => {
+    const { fake, adapter, messages, statuses, heard, pass } = await listeningTo(t, { mode });
+    if (mode === 'silent') {
+      await until(() => fake.open === 1, 'the silent connection');
+      fake.hangUp();
+    }
+    await until(() => paths(fake.reads).includes(LIST), 'an old read');
     fake.say('Ada', '!join', T0 + 1_000);
-    await step();
-    fake.mode = mode;
-    fake.say('Bea', '!rock', T0 + 2_000);
-    await step();
-    assert.equal(statuses.at(-1).status, 'error');
-    assert.match(statuses.at(-1).detail, /Trying again/);
-    assert.doesNotMatch(JSON.stringify(statuses), new RegExp(`${KEY}|127\\.0\\.0\\.1`), 'no key and no address in what the dashboard is told');
-    await step();
-    assert.equal(statuses.at(-1).status, 'error', 'still down');
-    fake.mode = 'ok';
-    await step();
+    await heard(1);
     assert.equal(statuses.at(-1).status, 'connected');
-    assert.deepEqual(texts(messages), ['Ada !join', 'Bea !rock'], 'nothing typed while it was down is lost');
-    assert.equal(fake.reads.at(-1).params.pageToken, '1');
+    assert.match(statuses.at(-1).detail, OLD_READS);
+    assert.match(statuses.at(-1).detail, why);
+    assert.ok(statuses.every(({ status }) => status !== 'error'), 'never shown as a chat that dropped');
+    assert.equal(adapter.quota().readMs, 1_000, 'the wait the old read asked for');
+    assert.match(adapter.quota().oldReads, OLD_READS);
+
+    // The wait after the lock is the old one: a read that started after it was asked for.
+    const wait = waitingOn(adapter);
+    await pause();
+    assert.equal(wait.isOver, false);
+    pass(1);
+    fake.say('Cy', '!scissors', T0 + 500);
+    await wait.done;
+    assert.deepEqual(texts(messages), ['Ada !join', 'Cy !scissors']);
+    assert.equal(paths(fake.reads).filter((path) => path === STREAM).length, 1, 'pushing is not asked for again in this match');
+
+    adapter.setListening(false);
+    fake.mode = 'ok';
+    adapter.setListening(true);
+    await until(() => fake.open === 1, 'the pushing connection of the next match');
+    fake.say('Bea', '!join', T0 + 2_000);
+    await heard(3);
+    assert.equal(adapter.quota().oldReads, null);
+    assert.deepEqual(statuses.at(-1), { status: 'connected', detail: 'reads chat while joining or a vote is open' });
   });
 }
 
-test('YouTube adapter counts the quota units it uses, by Google\'s price list', async (t) => {
-  const { fake, adapter, step } = await listeningTo(t);
-  // videos.list is 1 unit; liveChatMessages.list is 5.
-  assert.deepEqual(adapter.quota(), { used: 6, pollMs: 1_000 });
-  await step();
-  assert.equal(adapter.quota().used, 11);
+test('YouTube adapter: refused in the middle of a match, the old reads carry on where pushing stopped', async (t) => {
+  const { fake, messages, heard } = await listeningTo(t);
+  fake.say('Ada', '!rock', T0 + 1_000);
+  await heard(1);
+  fake.mode = 'refused';
+  fake.say('Bea', '!paper', T0 + 2_000);
+  await heard(2);
+  assert.deepEqual(texts(messages), ['Ada !rock', 'Bea !paper']);
+  const firstOld = fake.reads.find((read) => read.path === LIST);
+  assert.equal(firstOld.params.pageToken, '1');
+});
+
+test('YouTube adapter, YouTube has a fault: both ways fail, so chat is down; it comes back by itself', async (t) => {
+  const { fake, messages, statuses, heard } = await listeningTo(t);
+  fake.say('Ada', '!join', T0 + 1_000);
+  await heard(1);
   fake.mode = 'down';
-  await step();
-  assert.equal(adapter.quota().used, 16, 'a request YouTube refuses is still charged');
+  await until(() => statuses.at(-1).status === 'error', 'the error');
+  assert.equal(statuses.at(-1).detail, 'YouTube API answered HTTP 503. Trying again.');
+  fake.say('Bea', '!rock', T0 + 2_000);
+  fake.mode = 'ok';
+  await heard(2);
+  assert.deepEqual(texts(messages), ['Ada !join', 'Bea !rock']);
+  assert.equal(statuses.at(-1).status, 'connected');
+});
+
+test('YouTube adapter, a refused key: the old read is refused too, and then it stops asking', async (t) => {
+  const asked = [];
+  const refused = { error: { code: 400, errors: [{ reason: 'badRequest' }], message: `API key not valid: ${KEY}` } };
+  const fetch = async (url) => {
+    const { pathname } = new URL(url);
+    asked.push(pathname);
+    return pathname.endsWith('/videos') ? json({ items: [{ liveStreamingDetails: { activeLiveChatId: 'CHAT' } }] }) : json(pathname.endsWith('/stream') ? [refused] : refused, 400);
+  };
+  const statuses = [];
+  const adapter = createYouTubeAdapter({ apiKey: KEY, videoId: 'VID' }, { fetch, sleep: async () => {} });
+  await adapter.start(() => {}, (status) => statuses.push(status));
+  adapter.setListening(true);
+  await until(() => statuses.at(-1).status === 'error', 'the error');
+  await pause();
+  assert.deepEqual(asked.slice(1), ['/youtube/v3/liveChat/messages/stream', '/youtube/v3/liveChat/messages']);
+  assert.equal(statuses.at(-1).detail, 'YouTube API answered HTTP 400.');
+  assert.doesNotMatch(JSON.stringify(statuses), new RegExp(KEY));
+});
+
+// --- quota ---
+
+test('YouTube adapter counts the quota units it uses, by Google\'s price list', async (t) => {
+  const { fake, adapter, statuses, reconnect } = await listeningTo(t);
+  // videos.list is 1 unit; a connection of liveChatMessages.streamList is 5, however much it pushes.
+  assert.deepEqual(adapter.quota(), { used: 6, readMs: 10_000, oldReads: null });
+  fake.say('Ada', '!join', T0 + 1_000);
+  await reconnect();
+  assert.equal(adapter.quota().used, 11);
   fake.mode = 'network';
-  await step();
-  assert.equal(adapter.quota().used, 16, 'a request that never arrived is not');
+  await until(() => statuses.at(-1).status === 'error', 'the error');
+  assert.equal(adapter.quota().used, 11, 'a request that never arrived is not charged');
+  fake.mode = 'quota';
+  await until(() => /allowance/.test(statuses.at(-1).detail), 'the refusal');
+  assert.equal(adapter.quota().used, 16, 'a request YouTube refuses is');
+});
+
+test('YouTube adapter: the figures follow how long YouTube really keeps a connection open', async (t) => {
+  const { fake, adapter, statuses, pass, reconnect } = await listeningTo(t);
+  await reconnect(12_300);
+  assert.equal(adapter.quota().readMs, 12_000);
+  await reconnect(1_000);
+  assert.equal(adapter.quota().readMs, 5_000, 'never more often than the old reads');
+  await reconnect(10_000);
+  pass(2_000);
+  fake.mode = 'network';
+  await until(() => statuses.at(-1).status === 'error', 'the error');
+  assert.equal(adapter.quota().readMs, 10_000, 'one that broke says nothing about YouTube');
 });
 
 test('YouTube adapter keeps the day\'s count in a file, and starts again on a new Pacific day', async (t) => {
   const quotaFile = join(mkdtempSync(join(tmpdir(), 'streamdaddy-quota-')), 'quota.json');
   let clock = T0;
-  const { adapter, step } = await listeningTo(t, { quotaFile, now: () => clock });
-  await step();
+  const { fake, adapter } = await listeningTo(t, { quotaFile, now: () => clock });
+  fake.hangUp();
   await until(() => JSON.parse(readFileSync(quotaFile, 'utf8')).used === 11, 'the count in the file');
   const kept = readFileSync(quotaFile, 'utf8');
   assert.deepEqual(JSON.parse(kept), { day: '2026-12-15', used: 11 });
@@ -525,8 +754,8 @@ test('YouTube adapter keeps the day\'s count in a file, and starts again on a ne
 test('YouTube quota: the Pacific day, and what listening for a while costs', () => {
   assert.equal(quotaDay(Date.parse('2026-07-01T06:59:00.000Z')), '2026-06-30', 'summer time: midnight is 07:00 UTC');
   assert.equal(quotaDay(Date.parse('2026-07-01T07:00:00.000Z')), '2026-07-01');
-  // A read every 5 seconds unless YouTube asks for another wait; 5 units a read.
-  assert.equal(unitsFor(30), 30);
-  assert.equal(unitsFor(28), 30);
-  assert.equal(unitsFor(60, 2_000), 150);
+  // A connection lasts about 10 seconds and costs 5 units.
+  assert.equal(unitsFor(30), 15);
+  assert.equal(unitsFor(31), 20);
+  assert.equal(unitsFor(60, 5_000), 60, 'the old reads');
 });
