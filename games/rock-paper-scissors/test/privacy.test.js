@@ -13,8 +13,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../../../shared/server.js';
-import { createYouTubeAdapter } from '../../../shared/adapters/youtube.js';
-import { startFakeYouTube, steppedSleep } from '../../../shared/dev/fake-youtube.js';
+import { createYouTubeAdapter, LAST_WAIT_SECONDS } from '../../../shared/adapters/youtube.js';
+import { startFakeYouTube, typingInto } from '../../../shared/dev/fake-youtube.js';
 
 const TOKEN = 'test-token';
 const YOUTUBE_KEY = 'SECRET-YOUTUBE-KEY';
@@ -28,6 +28,17 @@ const until = async (check, what) => {
   }
   assert.fail(`timed out waiting for ${what}`);
 };
+
+/** The real YouTube reader connected to a stand-in for YouTube's chat. `type()` comes back when the message has reached the game. */
+async function realYouTube() {
+  const fake = await startFakeYouTube();
+  const sleep = () => new Promise((resolve) => setTimeout(resolve, 1));
+  const adapter = createYouTubeAdapter({ apiKey: YOUTUBE_KEY, videoId: 'VID' }, { apiUrl: fake.apiUrl, sleep });
+  const type = typingInto(fake, adapter);
+  /** Comes back when this many connections were opened and counted. Finding the chat costs 1 unit and each connection 5. */
+  const opened = (count) => until(() => adapter.quota().used === 1 + 5 * count, `connection ${count} to YouTube chat`);
+  return { fake, adapter, type, opened };
+}
 
 /** Records the public event stream, the one the overlay and the full view read. It needs no token. */
 async function recordEvents(base) {
@@ -69,18 +80,16 @@ const NO_VOTES = { rock: 0, paper: 0, scissors: 0 };
  * @param {{vote?: string, lock?: string}} [picks] when given, the match is Twitch chat against the streamer, who picks
  *   these hands during the vote and during the lock. YouTube's chatters still type, and are not in the match.
  * @param {boolean} [isRealYouTube] YouTube's chatters type in a stand-in for YouTube's chat, which the real YouTube reader
- *   reads when the test says. Dee's second vote is typed in time and delivered by the read after the lock. So is a first
- *   vote by Eli, who types what Dee first typed. Fay types what Ann typed, after the lock ended: it must not count.
+ *   is connected to. Dee's second vote is typed in time and handed over after the lock. So is a first vote by Eli, who
+ *   types what Dee first typed. Fay types what Ann typed, after the lock ended: it must not count.
  * @returns {Promise<object[]>} every message the public event stream sent, in order
  */
 async function recordRound(t, hands, splits, picks, isRealYouTube = false) {
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
-  const youtube = isRealYouTube ? await startFakeYouTube({ pollingIntervalMillis: 5_000 }) : null;
-  const reader = steppedSleep();
-  const adapters = youtube ? [createYouTubeAdapter({ apiKey: YOUTUBE_KEY, videoId: 'VID' }, { apiUrl: youtube.apiUrl, sleep: reader.sleep })] : [];
-  const app = createApp({ token: TOKEN, seed: 7, adapters });
+  const youtube = isRealYouTube ? await realYouTube() : null;
+  const app = createApp({ token: TOKEN, seed: 7, adapters: youtube ? [youtube.adapter] : [] });
   await app.listen(0);
-  t.after(() => { app.close(); youtube?.close(); });
+  t.after(() => { app.close(); youtube?.fake.close(); });
   const base = `http://127.0.0.1:${app.port}`;
   const send = async (path, body = {}) => {
     const res = await fetch(`${base}/api/${path}`, {
@@ -88,9 +97,7 @@ async function recordRound(t, hands, splits, picks, isRealYouTube = false) {
     });
     assert.equal(res.status, 200, path);
   };
-  const say = async (name, side, text) => (youtube && side === 'youtube' ? youtube.say(name, text) : send('sim-say', { name, side, text }));
-  /** One read of YouTube chat: what was typed there reaches the game now. */
-  const read = async () => { if (youtube) await reader.step(); };
+  const say = async (name, side, text) => (youtube && side === 'youtube' ? youtube.type(name, text) : send('sim-say', { name, side, text }));
   const connected = async () => {
     const one = (await fetch(`${base}/events`)).body.getReader();
     const { value } = await one.read();
@@ -137,10 +144,9 @@ async function recordRound(t, hands, splits, picks, isRealYouTube = false) {
   await atStage('idle');
   // With only YouTube chat connected the match would be that chat against the streamer. Here Twitch chat's side is fake chatters.
   await send('open', picks ? { versus: 'streamer' } : youtube ? { versus: 'chats' } : {});
-  if (youtube) await reader.asleep();
+  await youtube?.opened(1);
   await say('Ann', 'twitch', '!join');
   await say('Bob', 'youtube', '!join');
-  await read();
   await atStage('joining');
   t.mock.timers.tick(30 * SECOND);
 
@@ -150,14 +156,14 @@ async function recordRound(t, hands, splits, picks, isRealYouTube = false) {
   t.mock.timers.tick(3 * SECOND);
   await say('Bob', 'youtube', bob);
   await say('Cy', 'twitch', cy);
-  await read();
   await pick(picks?.vote);
   await atStage('vote');
   t.mock.timers.tick(5 * SECOND);
   await say('Dee', 'youtube', dee);
-  await read();
   t.mock.timers.tick(4 * SECOND);
-  await say('Dee', 'youtube', deeAgain);
+  // Real YouTube chat hands this one over only after the lock.
+  const deeTypedAt = Date.now();
+  if (!youtube) await say('Dee', 'youtube', deeAgain);
   t.mock.timers.tick(6 * SECOND);
   t.mock.timers.tick(3 * SECOND);
   await say('Ann', 'twitch', annLate);
@@ -165,12 +171,13 @@ async function recordRound(t, hands, splits, picks, isRealYouTube = false) {
   await atStage('lock');
   t.mock.timers.tick(5 * SECOND);
   if (youtube) {
-    // The lock is over. The reveal waits for one more read of YouTube chat.
+    // The lock is over. The reveal waits for what YouTube hands over late.
     assert.equal(app.game.state.phase, 'lock');
-    youtube.say('Eli', dee, Date.now() - SECOND);
-    youtube.say('Fay', ann, Date.now() + 1);
-    reader.release();
-    await until(() => app.game.state.phase === 'reveal', 'the reveal, after the last read of YouTube chat');
+    await youtube.type('Dee', deeAgain, deeTypedAt);
+    await youtube.type('Eli', dee, Date.now() - SECOND);
+    await youtube.type('Fay', ann, Date.now() + 1);
+    t.mock.timers.tick(LAST_WAIT_SECONDS * SECOND);
+    await until(() => app.game.state.phase === 'reveal', 'the reveal, after the wait for YouTube chat');
   }
   await atStage('reveal');
   t.mock.timers.tick(8 * SECOND);
@@ -225,7 +232,7 @@ test('the public event stream is the same before the reveal whatever real YouTub
   const first = beforeReveal(rounds.first);
   const second = beforeReveal(rounds.second);
 
-  // The recording really is a whole vote with YouTube chat connected and voting, the last read included.
+  // The recording really is a whole vote with YouTube chat connected and voting, the wait after the lock included.
   assert.deepEqual([...new Set(first.map((message) => message.phase))], ['idle', 'joining', 'vote', 'lock']);
   assert.ok(first.every((message) => message.chats.some((chat) => chat.platform === 'youtube' && chat.status === 'connected')));
   assert.match(first.at(-1).youtubeNote, /this app has used about \d+ of YouTube's/);
@@ -240,7 +247,7 @@ test('the public event stream is the same before the reveal whatever real YouTub
   // The split the dashboard asked for with the token did hold YouTube's votes, so the comparison above means something.
   assert.deepEqual(splits.vote.youtube, { ...NO_VOTES, paper: 1 });
   assert.deepEqual(splits.lock.youtube, { rock: 0, paper: 1, scissors: 1 }, 'Dee\'s second vote is not in yet: YouTube has not handed it over');
-  // And the two runs really were different rounds. Dee's change and Eli's vote came with the last read; Fay was too late.
+  // And the two runs really were different rounds. Dee's change and Eli's vote came after the lock; Fay was too late.
   const reveal = (messages) => messages.find((message) => message.phase === 'reveal').result;
   assert.deepEqual(reveal(rounds.first).split.youtube, { rock: 0, paper: 2, scissors: 1 });
   assert.deepEqual(reveal(rounds.second).split.youtube, { rock: 2, paper: 0, scissors: 1 });
@@ -292,23 +299,21 @@ const OTHER_WIN = { Ann: '!scissors', Cy: '!scissors', Bob: '!paper', Dee: '!pap
 
 /**
  * A whole match to 2 points, Twitch chat (fake chatters) against real YouTube chat through the stand-in.
- * In every round Dee's vote is typed in time and delivered by the read after the lock. From round 2 on, Eli's vote
+ * In every round Dee's vote is typed in time and handed over after the lock. From round 2 on, Eli's vote
  * from the round before is handed over late, and must not count.
  * @param {Record<string, string>[]} rounds
  * @returns {Promise<object[]>} every message the public event stream sent, in order
  */
 async function recordMatch(t, rounds) {
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
-  const youtube = await startFakeYouTube({ pollingIntervalMillis: 5_000 });
-  const reader = steppedSleep();
-  const adapter = createYouTubeAdapter({ apiKey: YOUTUBE_KEY, videoId: 'VID' }, { apiUrl: youtube.apiUrl, sleep: reader.sleep });
+  const { fake, adapter, type, opened } = await realYouTube();
   const app = createApp({ token: TOKEN, seed: 7, adapters: [adapter] });
   const isFound = new Promise((resolve) => {
     const { start } = adapter;
     adapter.start = (onMessage, onStatus) => start(onMessage, (status) => { onStatus(status); if (status.status === 'connected') resolve(); });
   });
   await app.listen(0);
-  t.after(() => { app.close(); youtube.close(); });
+  t.after(() => { app.close(); fake.close(); });
   const base = `http://127.0.0.1:${app.port}`;
   const send = async (path, body = {}) => {
     const res = await fetch(`${base}/api/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Control-Token': TOKEN }, body: JSON.stringify(body) });
@@ -320,10 +325,9 @@ async function recordMatch(t, rounds) {
   await send('settings', { game: 'rps', pointsToWin: 2 });
   const events = await recordEvents(base);
   await send('open', { versus: 'chats' });
-  await reader.asleep();
+  await opened(1);
   await twitch('Ann', '!join');
-  youtube.say('Bob', '!join');
-  await reader.step();
+  await type('Bob', '!join');
   t.mock.timers.tick(30 * SECOND);
 
   for (const [index, votes] of rounds.entries()) {
@@ -331,19 +335,18 @@ async function recordMatch(t, rounds) {
     t.mock.timers.tick(2 * SECOND);
     await twitch('Ann', votes.Ann);
     await twitch('Cy', votes.Cy);
-    youtube.say('Bob', votes.Bob);
-    if (index > 0) youtube.say('Eli', rounds[index - 1].Bob, Date.now() - 20 * SECOND);
-    await reader.step();
+    // Eli's goes first: it is not handed on, and by the time Bob's is in, it has been dealt with.
+    if (index > 0) fake.say('Eli', rounds[index - 1].Bob, Date.now() - 20 * SECOND);
+    await type('Bob', votes.Bob);
     t.mock.timers.tick(17 * SECOND);
-    youtube.say('Dee', votes.Dee);
+    const deeTypedAt = Date.now();
     t.mock.timers.tick(9 * SECOND);
-    assert.equal(app.game.state.phase, 'lock', 'waiting for the read after the lock');
-    reader.release();
+    assert.equal(app.game.state.phase, 'lock', 'waiting for what YouTube hands over late');
+    await type('Dee', votes.Dee, deeTypedAt);
+    t.mock.timers.tick(LAST_WAIT_SECONDS * SECOND);
     await until(() => app.game.state.phase === 'reveal', 'the reveal');
-    // The reader is waiting for a read that will not come. Let it go, so the next round's first read can be waited for.
-    reader.release();
     t.mock.timers.tick(8 * SECOND);
-    if (app.game.state.phase === 'vote') await reader.asleep();
+    if (app.game.state.phase === 'vote') await opened(index + 2);
   }
   return events.untilFinished();
 }

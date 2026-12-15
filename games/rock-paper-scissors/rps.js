@@ -239,8 +239,8 @@ export function createRps({ seed, ...overrides } = {}) {
 
     /**
      * `!join` while joining; a hand during the vote and the lock.
-     * @param {unknown} message a chat message. The simulator's also carry `side`. A chat that is read every few
-     *   seconds, like YouTube's, gives each message `sentAt`, the time it was sent: a vote counts by that time.
+     * @param {unknown} message a chat message. The simulator's also carry `side`. A chat that can hand
+     *   messages over late, like YouTube's, gives each message `sentAt`, the time it was sent: a vote counts by that time.
      * @param {number} [now] epoch milliseconds: when the message arrived
      * @returns {boolean} true when the message joined someone or was counted as a vote
      */
@@ -260,9 +260,9 @@ export function createRps({ seed, ...overrides } = {}) {
         return true;
       }
       if (state.phase !== 'vote' && state.phase !== 'lock') return false;
-      // A round has a start and an end, and a chat that is read every few seconds can hand a message over well
+      // A round has a start and an end, and a chat can hand a message over well
       // after it was sent: one typed while joining was open, or in a round that was thrown away and replayed,
-      // or after the lock ended while the server waits for the last read.
+      // or after the lock ended while the server waits for late messages.
       const sentAt = Number.isFinite(message.sentAt) ? message.sentAt : now;
       if (sentAt < voteOpenedAt || (state.phase === 'lock' && sentAt > state.endsAt)) return false;
       const typed = VOTE_COMMAND.exec(text);
@@ -304,7 +304,7 @@ export function createRps({ seed, ...overrides } = {}) {
     pick(hand, now) {
       if (!state.sides.includes(STREAMER)) return refuse('This match is between two chats, so there is nothing to pick.');
       if (state.phase !== 'vote' && state.phase !== 'lock') return refuse('You can pick while the vote is open.');
-      // Like a vote: the lock has an end, even while the server waits for the last read of chat.
+      // Like a vote: the lock has an end, even while the server waits for late messages.
       if (state.phase === 'lock' && now > state.endsAt) return refuse('The lock is over. The pick you had stands.');
       if (!HANDS.includes(hand)) return refuse(`The pick must be one of: ${HANDS.join(', ')}.`);
       pick = hand;
