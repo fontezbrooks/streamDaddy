@@ -400,6 +400,41 @@ test('the rock paper scissors page: only its own built files are served, and it 
   assert.match((await res.json()).error, /bun install/);
 });
 
+// The addresses a streamer put in OBS never change: /full and /overlay show whichever game is selected.
+test('the full view and overlay addresses serve the selected game\'s page', async (t) => {
+  const built = mkdtempSync(join(tmpdir(), 'streamdaddy-rps-'));
+  writeFileSync(join(built, 'stage.html'), '<title>rock paper scissors stage</title><meta content="__CONTROL_TOKEN__">');
+  const { send, app: made } = await appWith(t, { rpsDir: built });
+  const page = async (path) => {
+    const res = await fetch(`http://127.0.0.1:${made.port}${path}`);
+    assert.equal(res.status, 200, path);
+    assert.match(res.headers.get('content-type'), /^text\/html/);
+    return res.text();
+  };
+  for (const path of ['/full', '/overlay']) assert.match(await page(path), /Trapdoors/, `${path} with Trapdoors selected`);
+
+  await send('settings', { game: 'rps' });
+  for (const path of ['/full', '/overlay']) {
+    const body = await page(path);
+    assert.match(body, /rock paper scissors stage/, `${path} with rock paper scissors selected`);
+    assert.ok(!body.includes(TOKEN), 'a page shown on stream never carries the control token');
+  }
+  assert.match(await page('/dashboard'), /Trapdoors/, 'the Trapdoors dashboard stays at its address');
+
+  await send('settings', { game: 'trapdoors' });
+  assert.match(await page('/full'), /Trapdoors/);
+});
+
+test('with rock paper scissors selected but not built, the addresses still answer with the Trapdoors pages, which show nothing', async (t) => {
+  const { send, app: made } = await appWith(t, { rpsDir: mkdtempSync(join(tmpdir(), 'streamdaddy-rps-')) });
+  await send('settings', { game: 'rps' });
+  for (const path of ['/full', '/overlay']) {
+    const res = await fetch(`http://127.0.0.1:${made.port}${path}`);
+    assert.equal(res.status, 200, path);
+    assert.match(await res.text(), /Trapdoors/);
+  }
+});
+
 // A streamer's saved settings and older sign-in are found by these paths; moving them would lose both.
 test('saved settings and the older sign-in file stay in the repo root', () => {
   assert.ok(readdirSync(REPO_ROOT).includes('README.md'), 'the repo root');

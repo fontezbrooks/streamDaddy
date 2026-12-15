@@ -342,3 +342,40 @@ test('vote and grace times apply from the next vote; auto applies at once', () =
   game.setSettings({ auto: false }, over + 6);
   assert.equal(game.state.endsAt, null);
 });
+
+// --- the split, for the dashboard's Show the split ---
+
+test('the split counts the votes so far, one per person, and tells the pages nothing', () => {
+  const { game, at } = inVote();
+  const nothing = { rock: 0, paper: 0, scissors: 0 };
+  assert.deepEqual(game.split(), { twitch: nothing, youtube: nothing });
+  game.handleChat(chat('tess', '!rock', 'twitch'), at + 1000);
+  game.handleChat(chat('yuri', '!paper', 'youtube'), at + 1000);
+  game.handleChat(chat('tess', '!scissors', 'twitch'), at + 2000);
+  const seen = [];
+  game.onChange((state) => seen.push(state));
+  const before = game.state;
+
+  assert.deepEqual(game.split(), { twitch: { ...nothing, scissors: 1 }, youtube: { ...nothing, paper: 1 } });
+
+  assert.equal(game.state, before, 'asking for the split changes nothing every page is sent');
+  assert.deepEqual(seen, []);
+  assert.doesNotMatch(JSON.stringify(game.state), HAND_WORDS);
+});
+
+test('the split is empty again when a new round opens', () => {
+  const { game, revealedAt } = playRound([['tess', '!rock', 'twitch'], ['yuri', '!rock', 'youtube']]);
+  game.tick(revealedAt + REVEAL_MS);
+  assert.equal(game.state.phase, 'vote');
+  assert.deepEqual(game.split().twitch, { rock: 0, paper: 0, scissors: 0 });
+});
+
+test('the state says how long this round\'s lock is, and a setting changed mid-vote does not change it', () => {
+  const { game, at } = inVote();
+  assert.equal(game.state.graceMs, GRACE_MS);
+  game.setSettings({ graceSeconds: 1 }, at + 1000);
+  game.tick(at + VOTE_MS);
+  assert.equal(game.state.phase, 'lock');
+  assert.equal(game.state.graceMs, GRACE_MS);
+  assert.equal(game.state.endsAt, at + VOTE_MS + GRACE_MS);
+});
