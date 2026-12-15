@@ -54,7 +54,7 @@ export function AskFirst({ state, choice }: { state: PublicState; choice: Choice
   return (
     <>
       {asking && (
-        <div role="group" aria-label={`End the ${on.word}?`}>
+        <div className="ui-ask" role="group" aria-label={`End the ${on.word}?`}>
           <Warning>A {on.word} of {on.title} is on. Opening {GAMES[asking].title} ends it, with no winner.</Warning>
           <Row>
             <Button ref={keep} onClick={() => answer(false)}>Keep the {on.word}</Button>

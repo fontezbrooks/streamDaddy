@@ -38,6 +38,8 @@ code { font-family: var(--font-code); font-size: var(--text-small); overflow-wra
 .ui-steps li { margin: var(--space-1) 0; }
 .ui-code { display: inline-block; font-family: var(--font-code); font-size: var(--text-code); letter-spacing: 0.15em; color: var(--gold); padding: 0 0.3em; }
 
+.ui-ask { margin-bottom: var(--space-4); }
+
 /* --- buttons and fields --- */
 .ui-row { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: end; margin: var(--space-2) 0; }
 .ui-button { font: inherit; font-weight: 700; padding: 9px var(--space-4); border-radius: var(--radius-small); border: 1px solid var(--plank-edge); background: var(--plank); color: var(--ink); cursor: pointer; }

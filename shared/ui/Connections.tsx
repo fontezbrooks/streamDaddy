@@ -95,7 +95,7 @@ function YouTube({ state }: { state: PublicState }) {
             <Row>
               <Field isWide name="link" type="text" inputMode="url" autoComplete="off" spellCheck={false}
                 label={videoId ? 'Link of another live stream. It replaces this one.' : 'Link of your live stream'} placeholder="https://www.youtube.com/watch?v=…" />
-              <Button type="submit" kind={videoId ? 'plain' : 'primary'}>Use this stream</Button>
+              <Button type="submit" kind={videoId && chat?.status !== 'error' ? 'plain' : 'primary'}>Use this stream</Button>
             </Row>
           </form>
           <ErrorLine>{error}</ErrorLine>
