@@ -5,6 +5,7 @@ import { readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createGame, checkSettings, MIN_ROUND_MS, WINNER_PAUSE_MS } from '../games/trapdoors/game.js';
+import { createRps, checkSettings as checkRpsSettings, SIDES } from '../games/rock-paper-scissors/rps.js';
 import { createSimulator } from './adapters/simulator.js';
 import { createTwitchAdapter } from './adapters/twitch.js';
 import { createYouTubeAdapter, quotaHours } from './adapters/youtube.js';
@@ -21,6 +22,14 @@ const TOKEN_PLACEHOLDER = '__CONTROL_TOKEN__';
 // The repo root, one folder up. A streamer's saved settings and older sign-in file are there and must stay there.
 const REPO_ROOT = new URL('../', import.meta.url);
 const PUBLIC_DIR = new URL('games/trapdoors/public/', REPO_ROOT);
+// Rock paper scissors' pages are React, built by bun into this folder. Trapdoors needs none of it.
+const RPS_DIR = new URL('games/rock-paper-scissors/web/dist/', REPO_ROOT);
+const RPS_ASSET = /^\/rps\/assets\/([\w-]+\.(js|css))$/;
+const ASSET_TYPES = { js: 'text/javascript', css: 'text/css' };
+const RPS_NOT_BUILT = 'The rock paper scissors page is not built yet. In the top folder of the repo run: bun install, then bun run build.';
+/** The Game setting. The server names each game it runs; there is no plugin system. */
+const GAME_NAMES = ['trapdoors', 'rps'];
+const BAD_SIDE = `A fake chatter's side must be one of: ${SIDES.join(', ')}.`;
 // The streamDaddy Twitch application (client type Public). A client ID is
 // public, not a secret: it only names the app on Twitch's sign-in page.
 // TWITCH_CLIENT_ID in the environment replaces it. Never put a token here.
@@ -79,15 +88,19 @@ function readJson(req) {
 }
 
 const field = (value) => (typeof value === 'string' ? value.slice(0, MAX_SIM_FIELD) : '');
+const sideOk = (side) => side === undefined || SIDES.includes(side);
 
 // Saved settings win over the starting values. A missing, damaged or tampered file is ignored.
+// The file is Trapdoors' settings, as before there were two games, plus `game` and `rps`.
 function savedSettings(file) {
-  if (!file) return {};
+  const nothing = { game: GAME_NAMES[0], trapdoors: {}, rps: {} };
+  if (!file) return nothing;
   try {
-    const checked = checkSettings(JSON.parse(readFileSync(file, 'utf8')));
-    return checked.ok ? checked.settings : {};
+    const { game = GAME_NAMES[0], rps = {}, ...trapdoors } = JSON.parse(readFileSync(file, 'utf8'));
+    const good = GAME_NAMES.includes(game) && checkSettings(trapdoors).ok && checkRpsSettings(rps).ok;
+    return good ? { game, trapdoors, rps } : nothing;
   } catch {
-    return {};
+    return nothing;
   }
 }
 
@@ -113,11 +126,14 @@ function youtubeWarning(settings, chats) {
  * Build the whole app: game, chat adapters, HTTP server. Nothing listens until listen().
  * @param {{token?: string, seed?: number, settings?: Partial<import('../games/trapdoors/game.js').Settings>, settingsFile?: string, adapters?: import('./adapters/simulator.js').ChatAdapter[],
  *   twitch?: {auth: ReturnType<typeof createTwitchAuth>, adapter?: import('./adapters/simulator.js').ChatAdapter}}} [options]
- *   settings are the starting values; settingsFile, when given, is where the dashboard's changes are kept.
+ *   settings are Trapdoors' starting values; settingsFile, when given, is where the dashboard's changes are kept.
  *   twitch.auth is the Connect Twitch sign-in; twitch.adapter is the chat adapter it switches on and off.
  */
 export function createApp({ token = randomBytes(24).toString('hex'), seed, settings, settingsFile, adapters = [], twitch } = {}) {
-  const game = createGame({ seed, ...settings, ...savedSettings(settingsFile) });
+  const saved = savedSettings(settingsFile);
+  const games = { trapdoors: createGame({ seed, ...settings, ...saved.trapdoors }), rps: createRps({ seed, ...saved.rps }) };
+  /** The Game setting: the one game that hears chat, runs on the clock and is sent to the pages. */
+  let active = saved.game;
   const simulator = createSimulator();
   const allAdapters = [simulator, ...adapters];
   const bootId = randomUUID();
@@ -131,24 +147,35 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
   let wasJoining = false;
   let ticker;
   let twitchRunning = false;
-  let keptSettings = game.state.settings;
+  let keptSettings = { trapdoors: games.trapdoors.state.settings, rps: games.rps.state.settings };
   let saving = Promise.resolve(true);
 
+  // This goes to every page, with no token. A game's state must hold nothing a viewer may not see:
+  // for rock paper scissors, nothing about the votes before the reveal.
   // `now` lets a page count down without trusting its own clock.
   const snapshot = () => JSON.stringify({
-    ...game.state, chats, twitch: twitch?.auth.state, youtubeWarning: youtubeWarning(game.state.settings, chats), bootId, now: Date.now(),
+    game: active, ...games[active].state, chats, twitch: twitch?.auth.state,
+    // Rock paper scissors does not read YouTube chat during a vote yet, so it has no quota figures to warn with.
+    youtubeWarning: active === 'trapdoors' ? youtubeWarning(games.trapdoors.state.settings, chats) : null, bootId, now: Date.now(),
   });
   const broadcast = () => {
     const frame = `data: ${snapshot()}\n\n`;
     for (const client of clients) client.write(frame);
   };
 
-  game.onChange((state) => {
-    if (state.settings !== keptSettings) {
-      keptSettings = state.settings;
-      // One write at a time, so the file ends up with the newest settings.
-      if (settingsFile) saving = saving.then(() => writeWhole(settingsFile, JSON.stringify(keptSettings))).then(() => true, () => false);
+  // One write at a time, so the file ends up with the newest settings.
+  const save = () => {
+    if (!settingsFile) return;
+    const content = () => JSON.stringify({ ...keptSettings.trapdoors, game: active, rps: keptSettings.rps });
+    saving = saving.then(() => writeWhole(settingsFile, content())).then(() => true, () => false);
+  };
+
+  for (const name of GAME_NAMES) games[name].onChange((state) => {
+    if (state.settings !== keptSettings[name]) {
+      keptSettings = { ...keptSettings, [name]: state.settings };
+      save();
     }
+    if (name !== active) return;
     const joining = state.phase === 'joining';
     if (joining !== wasJoining) {
       wasJoining = joining;
@@ -164,7 +191,7 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
 
   const startAdapter = (adapter) => {
     const report = (status) => setChatStatus(adapter.platform, status);
-    Promise.resolve(adapter.start((message) => game.handleChat(message, Date.now()), report))
+    Promise.resolve(adapter.start((message) => games[active].handleChat(message, Date.now()), report))
       .catch((error) => report({ status: 'error', detail: error.message }));
   };
 
@@ -183,22 +210,37 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
   const actions = {
     'twitch-connect': () => twitch?.auth.connect() ?? { ok: false, error: TWITCH_NOT_SET_UP },
     'twitch-disconnect': () => twitch?.auth.disconnect() ?? { ok: false, error: TWITCH_NOT_SET_UP },
-    open: () => game.openJoining(Date.now()),
-    start: () => game.startRound(Date.now()),
-    end: () => game.endRound(),
-    settings: async (body) => {
-      const result = game.setSettings(body, Date.now());
+    open: () => games[active].openJoining(Date.now()),
+    start: () => games[active].startRound(Date.now()),
+    end: () => games[active].endRound(),
+    // `game` picks the game; every other value is a setting of that game.
+    settings: async ({ game: wanted = active, ...patch }) => {
+      if (!GAME_NAMES.includes(wanted)) return { ok: false, error: `The game must be one of: ${GAME_NAMES.join(', ')}.` };
+      if (wanted !== active && games[active].state.phase !== 'idle') return { ok: false, error: 'End the match or round before changing the game.' };
+      const result = games[wanted].setSettings(patch, Date.now());
       if (!result.ok) return result;
+      if (wanted !== active) {
+        active = wanted;
+        save();
+        broadcast();
+      }
       return await saving ? result : { ok: false, error: NOT_SAVED };
     },
-    'sim-join': ({ count }) => {
+    // `side` is for rock paper scissors: the platform a fake chatter stands in for.
+    'sim-join': ({ count, side }) => {
+      if (!sideOk(side)) return { ok: false, error: BAD_SIDE };
       const wanted = Number.isInteger(count) ? Math.min(Math.max(count, 1), MAX_SIM_JOIN) : 1;
-      simulator.join(wanted);
+      simulator.join(wanted, side);
       return { ok: true };
     },
-    'sim-say': ({ name, text }) => {
+    'sim-vote': () => {
+      simulator.vote();
+      return { ok: true };
+    },
+    'sim-say': ({ name, text, side }) => {
+      if (!sideOk(side)) return { ok: false, error: BAD_SIDE };
       if (!field(name).trim()) return { ok: false, error: 'Give the fake chatter a name.' };
-      simulator.say(field(name).trim(), field(text));
+      simulator.say(field(name).trim(), field(text), side);
       return { ok: true };
     },
   };
@@ -233,7 +275,19 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
     req.on('close', () => clients.delete(res));
   }
 
+  async function handleRpsFile(res, asset) {
+    const content = await readFile(new URL(asset ? `assets/${asset[1]}` : 'index.html', RPS_DIR), 'utf8').catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+      throw new HttpError(404, asset ? 'Not found.' : RPS_NOT_BUILT);
+    });
+    // The page is a dashboard, so it carries the control token, like Trapdoors' dashboard.
+    const body = asset ? content : content.replaceAll(TOKEN_PLACEHOLDER, token);
+    send(res, 200, body, { 'Content-Type': `${asset ? ASSET_TYPES[asset[2]] : 'text/html'}; charset=utf-8` });
+  }
+
   async function handleFile(res, path) {
+    const asset = RPS_ASSET.exec(path);
+    if (path === '/rps' || asset) return handleRpsFile(res, asset);
     if (!Object.hasOwn(FILES, path)) throw new HttpError(404, 'Not found.');
     const [name, type] = FILES[path];
     const content = await readFile(new URL(name, PUBLIC_DIR), 'utf8');
@@ -261,7 +315,8 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
   });
 
   return {
-    game,
+    /** The game the Game setting picked. */
+    get game() { return games[active]; },
     server,
     token,
     get port() { return port; },
@@ -274,7 +329,7 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
       port = server.address().port;
       for (const adapter of allAdapters) startAdapter(adapter);
       await twitch?.auth.load();
-      ticker = setInterval(() => game.tick(Date.now()), TICK_MS);
+      ticker = setInterval(() => games[active].tick(Date.now()), TICK_MS);
       ticker.unref();
     },
     close() {

@@ -199,6 +199,7 @@ function setUpDashboard() {
     renderTwitch(lastTwitch);
   });
   $('twitch-disconnect').addEventListener('click', () => act('twitch-disconnect', {}, 'twitch-error'));
+  $('use-trapdoors').addEventListener('click', () => act('settings', { game: 'trapdoors' }, 'game-error'));
   $('open').addEventListener('click', () => act('open'));
   $('start').addEventListener('click', () => act('start'));
   $('end').addEventListener('click', () => act('end'));
@@ -241,6 +242,15 @@ function connect() {
     if (bootId && state.bootId !== bootId && view === 'dashboard') return location.reload();
     bootId = state.bootId;
     setConnected(true);
+    // The Game setting picked another game: these pages show nothing of it.
+    const otherGame = state.game !== 'trapdoors';
+    if (view === 'dashboard') {
+      $('other-game').hidden = !otherGame;
+      document.querySelector('main').hidden = otherGame;
+    } else {
+      document.body.hidden = otherGame;
+    }
+    if (otherGame) return;
     latest = state;
     latestAt = performance.now();
     render(state);
