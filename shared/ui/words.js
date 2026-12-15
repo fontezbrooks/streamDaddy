@@ -65,7 +65,7 @@ export function youtubeLine(youtube, chat) {
 }
 
 /**
- * Which real chats play: before a round or match opens, the ones it would have; once it is open, the ones it has.
+ * Which real chats play: while a round or match is on, the ones it has; otherwise the ones the next one would have.
  * @param {{phase: string, realChats: string[], chats: ChatState[]}} state
  * @param {'round' | 'match'} word
  * @returns {{hasReal: boolean, text: string}}
@@ -73,7 +73,7 @@ export function youtubeLine(youtube, chat) {
 export function realChatsLine({ phase, realChats, chats }, word) {
   /** @param {string} platform */
   const isConnected = (platform) => chats.some((chat) => chat.platform === platform && chat.status === 'connected');
-  if (phase === 'idle') {
+  if (phase === 'idle' || phase === 'finished') {
     const ready = REAL_CHATS.filter(isConnected);
     if (ready.length) return { hasReal: true, text: `Real chats connected: ${chatList(ready)}.` };
     return { hasReal: false, text: `No real chat is connected. A ${word} opened now has only fake chatters. Connect a chat under Your chats.` };

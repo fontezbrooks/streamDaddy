@@ -38,5 +38,7 @@ test('the real chats: which would play, which do play, which dropped, and plainl
   assert.deepEqual(realChatsLine({ phase: 'joining', realChats: ['twitch'], chats: both }, 'round'), { hasReal: true, text: 'Real chats in this round: Twitch chat.' });
   assert.deepEqual(realChatsLine({ phase: 'vote', realChats: ['twitch', 'youtube'], chats: none }, 'match'),
     { hasReal: true, text: 'Real chats in this match: Twitch chat and YouTube chat. Twitch chat and YouTube chat are not connected now: see Your chats.' });
+  // Over: what counts now is who would be in the next one.
+  assert.match(realChatsLine({ phase: 'finished', realChats: ['twitch'], chats: none }, 'match').text, /^No real chat is connected\. A match opened now/);
   assert.deepEqual(realChatsLine({ phase: 'running', realChats: [], chats: both }, 'round'), { hasReal: false, text: 'No real chat is in this round. Only fake chatters can play.' });
 });
