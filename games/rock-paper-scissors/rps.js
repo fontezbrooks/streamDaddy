@@ -2,8 +2,10 @@ import { randomInt } from 'node:crypto';
 import { createRng } from '../../shared/rng.js';
 import { sanitizeName, isChatMessage, settingsChecker, whole, refuse, OK, MAX_TEXT_LENGTH, MAX_ID_LENGTH } from '../../shared/rules.js';
 
-/** A side is a chat platform. The first is the purple hand, the second the red one. */
+/** The chats that can be a side. The first is the purple hand, the second the red one. */
 export const SIDES = Object.freeze(['twitch', 'youtube']);
+/** The side that is not a chat: with only one chat in the match, it plays the streamer. */
+export const STREAMER = 'streamer';
 const HANDS = Object.freeze(['rock', 'paper', 'scissors']);
 const BEATS = Object.freeze({ rock: 'scissors', paper: 'rock', scissors: 'paper' });
 /** How long the hands and the result stay up. */
@@ -34,46 +36,58 @@ const SETTING_ERRORS = {
 /** @type {(input: unknown) => {ok: true, settings: Partial<Settings>} | {ok: false, error: string}} */
 export const checkSettings = settingsChecker(SETTING_ERRORS);
 
-const perSide = (value) => Object.fromEntries(SIDES.map((side) => [side, value(side)]));
-const CLEARED = Object.freeze({
-  joined: perSide(() => 0), newest: perSide(() => []), voters: perSide(() => 0), replay: 0, graceMs: 0, result: null, winner: null, endsAt: null,
+const each = (sides, value) => Object.fromEntries(sides.map((side) => [side, value(side)]));
+const isChat = (side) => side !== STREAMER;
+/** A match with nothing in it yet, between these two sides. */
+const cleared = (sides) => ({
+  sides, joined: each(sides, () => 0), newest: each(sides, () => []), voters: each(sides, () => 0), replay: 0, graceMs: 0, result: null, winner: null, endsAt: null,
 });
 
 /**
- * The split: how many votes each hand has on each side.
+ * The split: how many votes each hand has in each chat. The streamer's pick is not a vote and is never in it.
+ * @param {readonly string[]} sides
  * @param {Iterable<{side: string, hand: string}>} votes
  */
-function tally(votes) {
-  const split = perSide(() => ({ rock: 0, paper: 0, scissors: 0 }));
+function tally(sides, votes) {
+  const split = each(sides.filter(isChat), () => ({ rock: 0, paper: 0, scissors: 0 }));
   for (const { side, hand } of votes) split[side][hand] += 1;
   return split;
 }
 
 /**
- * Each side throws its most voted hand; a tie inside a side is a random pick among the tied hands.
+ * Each chat throws its most voted hand; a tie inside a chat is a random pick among the tied hands.
+ * The streamer throws the pick. With no pick the house picks at random, unless the chat did not vote either:
+ * then nobody voted at all and the round is void.
+ * @param {readonly string[]} sides
  * @param {Iterable<{side: string, hand: string}>} votes
+ * @param {string | null} pick the streamer's pick
  * @param {() => number} rng
  */
-function decide(votes, rng) {
-  const split = tally(votes);
-  const leaders = perSide((side) => {
+function decide(sides, votes, pick, rng) {
+  const split = tally(sides, votes);
+  const random = (hands) => hands[Math.floor(rng() * hands.length)];
+  const leaders = each(sides.filter(isChat), (side) => {
     const most = Math.max(...Object.values(split[side]));
     return most === 0 ? [] : HANDS.filter((hand) => split[side][hand] === most);
   });
-  const hands = perSide((side) => (leaders[side].length > 1 ? leaders[side][Math.floor(rng() * leaders[side].length)] : leaders[side][0] ?? null));
-  const [first, second] = SIDES;
+  const thrown = each(sides.filter(isChat), (side) => (leaders[side].length > 1 ? random(leaders[side]) : leaders[side][0] ?? null));
+  const house = sides.includes(STREAMER) && !pick && Object.values(thrown).some(Boolean);
+  const hands = each(sides, (side) => (isChat(side) ? thrown[side] : house ? random(HANDS) : pick));
+  const [first, second] = sides;
   const [a, b] = [hands[first], hands[second]];
   // A side nobody voted on gives the point to the other side.
   const outcome = !a && !b ? 'void' : !b ? first : !a ? second : a === b ? 'draw' : BEATS[a] === b ? first : second;
-  return { hands, split, tied: perSide((side) => leaders[side].length > 1), outcome };
+  return { hands, split, tied: each(sides, (side) => (leaders[side]?.length ?? 0) > 1), outcome, house };
 }
 
 /**
- * Rock paper scissors, one chat against the other. Holds no timers; the caller passes the time in.
+ * Rock paper scissors, one chat against the other, or one chat against the streamer. Holds no timers;
+ * the caller passes the time in.
  *
  * Votes are private until the reveal. `state` is what every page is sent, so it never holds a vote,
- * a count per hand or a hand before the reveal: only how many people voted on each side. The votes
- * live in this closure and reach `state` in one step, as `result`, when the lock ends.
+ * a count per hand or a hand before the reveal: only how many people voted in each chat. The votes
+ * and the streamer's pick live in this closure and reach `state` in one step, as `result`, when the
+ * lock ends. `state` does not even say whether the streamer has picked.
  * @param {Partial<Settings> & {seed?: number}} [options] A fixed seed makes every tie-break repeatable (tests).
  */
 export function createRps({ seed, ...overrides } = {}) {
@@ -81,11 +95,13 @@ export function createRps({ seed, ...overrides } = {}) {
   const checked = checkSettings(given);
   if (!checked.ok) throw new Error(checked.error);
   const rng = createRng(seed ?? randomInt(2 ** 32));
-  let state = Object.freeze({ phase: 'idle', ...CLEARED, settings: Object.freeze({ ...DEFAULT_SETTINGS, ...checked.settings }), notice: null });
+  let state = Object.freeze({ phase: 'idle', ...cleared(SIDES), settings: Object.freeze({ ...DEFAULT_SETTINGS, ...checked.settings }), notice: null });
   /** Everyone who joined or voted this match. */
   let members = new Set();
   /** @type {Map<string, {side: string, hand: string}>} this round's votes, one per person */
   let votes = new Map();
+  /** @type {string | null} the streamer's pick this round. Private like a vote. */
+  let pick = null;
   let emptyCountdowns = 0;
   let voidRounds = 0;
   const listeners = new Set();
@@ -94,7 +110,7 @@ export function createRps({ seed, ...overrides } = {}) {
     state = Object.freeze({ ...state, ...patch });
     for (const listener of listeners) listener(state);
   };
-  const bothSidesIn = () => SIDES.every((side) => state.joined[side] > 0);
+  const bothSidesIn = () => state.sides.filter(isChat).every((side) => state.joined[side] > 0);
   const joinDeadline = (now) => now + state.settings.joinSeconds * 1000;
   const oneMore = (counts, side) => ({ ...counts, [side]: counts[side] + 1 });
   const joining = (side, name) => ({
@@ -102,29 +118,35 @@ export function createRps({ seed, ...overrides } = {}) {
     newest: { ...state.newest, [side]: [...state.newest[side], sanitizeName(name)].slice(-NEWEST_NAMES) },
   });
 
-  const open = (now) => {
+  const forget = () => {
     members = new Set();
     votes = new Map();
+    pick = null;
+  };
+
+  // The kind of match is fixed here, for the whole match.
+  const open = (now, sides) => {
+    forget();
     emptyCountdowns = 0;
     voidRounds = 0;
-    update({ phase: 'joining', ...CLEARED, notice: null, endsAt: joinDeadline(now) });
+    update({ phase: 'joining', ...cleared(sides), notice: null, endsAt: joinDeadline(now) });
     return OK;
   };
 
   const startVote = (now, voteMs, replay) => {
     votes = new Map();
+    pick = null;
     emptyCountdowns = 0;
     // graceMs is how long this round's lock will last: the setting as it is now. The pages time the fist pump by it.
-    update({ phase: 'vote', voters: CLEARED.voters, result: null, replay, graceMs: state.settings.graceSeconds * 1000, endsAt: now + voteMs });
+    update({ phase: 'vote', voters: each(state.sides, () => 0), result: null, replay, graceMs: state.settings.graceSeconds * 1000, endsAt: now + voteMs });
     return OK;
   };
 
   // The one way a match is stopped: End match, and the game giving up by itself.
   const close = (notice = null) => {
-    members = new Set();
-    votes = new Map();
+    forget();
     const settings = state.settings.auto ? Object.freeze({ ...state.settings, auto: false }) : state.settings;
-    update({ phase: 'idle', ...CLEARED, settings, notice });
+    update({ phase: 'idle', ...cleared(SIDES), settings, notice });
     return OK;
   };
 
@@ -149,11 +171,14 @@ export function createRps({ seed, ...overrides } = {}) {
     /**
      * Open joining and start the join countdown. Also the rematch.
      * @param {number} [now] epoch milliseconds
+     * @param {string} [lone] the one chat in the match: it plays the streamer. Left out, the two chats play each other.
      */
-    openJoining(now = Date.now()) {
+    openJoining(now = Date.now(), lone) {
+      if (lone !== undefined && !SIDES.includes(lone)) return refuse(`The chat that plays the streamer must be one of: ${SIDES.join(', ')}.`);
       if (state.phase === 'joining') return OK;
       if (state.phase !== 'idle' && state.phase !== 'finished') return refuse('A match is on. End it first.');
-      return open(now);
+      // The chat keeps its place and its colour; the streamer takes the other place.
+      return open(now, lone === undefined ? SIDES : Object.freeze(SIDES.map((side) => (side === lone ? side : STREAMER))));
     },
 
     /**
@@ -165,7 +190,8 @@ export function createRps({ seed, ...overrides } = {}) {
       if (!isChatMessage(message)) return false;
       // The side is the platform. Only fake chatters say which side they are on.
       const side = message.platform === 'sim' ? message.side : message.platform;
-      if (!SIDES.includes(side)) return false;
+      // Only a chat in this match plays. Nobody reaches the streamer's side from a chat.
+      if (!SIDES.includes(side) || !state.sides.includes(side)) return false;
       const text = message.text.slice(0, MAX_TEXT_LENGTH).trim();
       const id = `${message.platform}:${side}:${message.userId}`.slice(0, MAX_ID_LENGTH);
 
@@ -195,7 +221,7 @@ export function createRps({ seed, ...overrides } = {}) {
      */
     startRound(now) {
       if (state.phase !== 'joining') return refuse('Open the match first.');
-      if (!bothSidesIn()) return refuse('Need at least one player on each side.');
+      if (!bothSidesIn()) return refuse(state.sides.includes(STREAMER) ? 'Need at least one player in the chat.' : 'Need at least one player on each side.');
       return startVote(now, state.settings.voteSeconds * 1000, 0);
     },
 
@@ -203,7 +229,24 @@ export function createRps({ seed, ...overrides } = {}) {
      * This round's split so far. It is private until the reveal: it must never be put in `state` or sent
      * to a page shown on stream. The server gives it only to a request that carries the control token.
      */
-    split() { return tally(votes.values()); },
+    split() { return tally(state.sides, votes.values()); },
+
+    /**
+     * The streamer's pick, in a match against the streamer: during the vote and the lock, and the last one counts.
+     * It is private like a vote. It changes nothing in `state` and sends the pages no message, and the answer
+     * does not say which hand.
+     * @param {unknown} hand
+     */
+    pick(hand) {
+      if (!state.sides.includes(STREAMER)) return refuse('This match is between two chats, so there is nothing to pick.');
+      if (state.phase !== 'vote' && state.phase !== 'lock') return refuse('You can pick while the vote is open.');
+      if (!HANDS.includes(hand)) return refuse(`The pick must be one of: ${HANDS.join(', ')}.`);
+      pick = hand;
+      return OK;
+    },
+
+    /** Whether the streamer has picked this round, and not which hand. For the dashboard only, like the split. */
+    picked() { return pick !== null; },
 
     /** Stops the match and clears it, with no winner. Also switches auto off: the streamer said stop. */
     endRound() { return close(); },
@@ -230,16 +273,17 @@ export function createRps({ seed, ...overrides } = {}) {
       if (state.endsAt === null || now < state.endsAt) return;
       if (state.phase === 'joining') {
         if (bothSidesIn()) return void startVote(now, state.settings.voteSeconds * 1000, 0);
-        // A side is empty: count down again, but not for ever.
+        // A chat is empty: count down again, but not for ever.
         emptyCountdowns += 1;
         if (emptyCountdowns < MAX_EMPTY_COUNTDOWNS) return update({ endsAt: joinDeadline(now) });
-        return void close(`Joining closed and auto is off, because ${MAX_EMPTY_COUNTDOWNS} countdowns in a row ended without a player on each side.`);
+        return void close(`Joining closed and auto is off, because ${MAX_EMPTY_COUNTDOWNS} countdowns in a row ended without a player ${state.sides.includes(STREAMER) ? 'in the chat' : 'on each side'}.`);
       }
       // The on-screen clock is over. Viewers see it late, so votes still count for the grace time.
       if (state.phase === 'vote') return update({ phase: 'lock', endsAt: state.endsAt + state.graceMs });
-      if (state.phase === 'lock') return update({ phase: 'reveal', result: decide(votes.values(), rng), endsAt: now + REVEAL_MS });
+      if (state.phase === 'lock') return update({ phase: 'reveal', result: decide(state.sides, votes.values(), pick, rng), endsAt: now + REVEAL_MS });
       if (state.phase === 'reveal') return void afterReveal(now);
-      if (state.phase === 'finished') open(now);
+      // Auto rematch plays the same kind of match again.
+      if (state.phase === 'finished') open(now, state.sides);
     },
   };
 }
