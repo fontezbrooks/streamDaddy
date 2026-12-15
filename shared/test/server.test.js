@@ -9,6 +9,8 @@ import { createApp, SETTINGS_FILE, OLD_TWITCH_TOKEN_FILE } from '../server.js';
 import { startFakeTwitch } from '../dev/fake-twitch.js';
 import { createTwitchAuth } from '../twitch-auth.js';
 import { createTwitchAdapter } from '../adapters/twitch.js';
+import { createYouTubeAdapter } from '../adapters/youtube.js';
+import { startFakeYouTube, steppedSleep } from '../dev/fake-youtube.js';
 
 let app, base;
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -115,7 +117,7 @@ test('pages never build HTML from chat data', () => {
 
 const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
 const until = async (check, what) => {
-  for (let i = 0; i < 400; i++) { if (check()) return; await tick(); }
+  for (let i = 0; i < 400; i++) { if (await check()) return; await tick(); }
   assert.fail(`timed out waiting for ${what}`);
 };
 
@@ -365,7 +367,7 @@ const stubChat = (platform, status = 'connected') => {
   const chat = { platform, report: () => {}, say: () => {}, stop() {}, setListening() {} };
   chat.start = (onMessage, report) => {
     chat.report = report;
-    chat.say = (userId, text) => onMessage({ platform, userId, displayName: userId, text });
+    chat.say = (userId, text, extra = {}) => onMessage({ platform, userId, displayName: userId, text, ...extra });
     report({ status });
   };
   return chat;
@@ -409,12 +411,13 @@ test('the kind of match is fixed when it opens: a chat that connects or drops la
   assert.deepEqual((await state()).joined, { twitch: 1, streamer: 0 }, 'YouTube chat connected too late for this match');
   t.mock.timers.tick(30_000);
   assert.equal(made.game.state.phase, 'vote');
+  twitch.say('tess', '!scissors');
   twitch.report({ status: 'error', detail: 'gone' });
   assert.equal((await send('pick', { hand: 'rock' })).status, 200);
   t.mock.timers.tick(28_000);
   const reveal = await state();
   assert.deepEqual(reveal.sides, ['twitch', 'streamer']);
-  assert.equal(reveal.result.outcome, 'streamer', 'the streamer picked and the chat did not vote');
+  assert.equal(reveal.result.outcome, 'streamer', 'the chat dropped, and its vote so far stands');
   t.mock.timers.tick(8_000);
   // The next match is decided afresh: now only YouTube is connected.
   await send('open');
@@ -479,6 +482,275 @@ test('the pick and "picked" are control actions of rock paper scissors against t
   assert.equal(refused.status, 409);
   assert.match((await refused.json()).error, /two chats/);
   assert.deepEqual((await (await send('picked')).json()).data, { picked: false });
+});
+
+// --- rock paper scissors: real YouTube chat ---
+
+const SECOND = 1000;
+const rpsWith = async (t, options) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
+  const made = await appWith(t, options);
+  await made.send('settings', { game: 'rps' });
+  return made;
+};
+/** A stub chat that also records when it is told to listen. */
+const listeningChat = (platform, status) => {
+  const chat = stubChat(platform, status);
+  chat.listening = [];
+  chat.setListening = (on) => chat.listening.push(on);
+  return chat;
+};
+
+test('YouTube chat is read while joining, the vote and the lock are on, and not during the reveal', async (t) => {
+  const twitch = stubChat('twitch');
+  const youtube = listeningChat('youtube');
+  const { app: made, send } = await rpsWith(t, { adapters: [twitch, youtube] });
+  assert.deepEqual(youtube.listening, []);
+  await send('open');
+  twitch.say('tess', '!join');
+  youtube.say('yuri', '!join');
+  t.mock.timers.tick(30 * SECOND);
+  twitch.say('tess', '!rock');
+  youtube.say('yuri', '!rock');
+  assert.equal(made.game.state.phase, 'vote');
+  t.mock.timers.tick(20 * SECOND);
+  assert.equal(made.game.state.phase, 'lock');
+  assert.deepEqual(youtube.listening, [true], 'one unbroken listen from the join to the end of the lock');
+  t.mock.timers.tick(8 * SECOND);
+  assert.equal(made.game.state.phase, 'reveal');
+  assert.deepEqual(youtube.listening, [true, false], 'nothing typed during the reveal counts, so nothing is read');
+  // A draw: the replay is listened to as well.
+  t.mock.timers.tick(8 * SECOND);
+  assert.equal(made.game.state.phase, 'vote');
+  assert.deepEqual(youtube.listening, [true, false, true]);
+  await send('end');
+  assert.deepEqual(youtube.listening, [true, false, true, false]);
+});
+
+test('YouTube chat is not read in a match it is not in: every read costs quota', async (t) => {
+  const twitch = stubChat('twitch');
+  const youtube = listeningChat('youtube', 'error');
+  const { app: made, send, state } = await rpsWith(t, { adapters: [twitch, youtube] });
+  await send('open');
+  assert.deepEqual((await state()).sides, ['twitch', 'streamer']);
+  twitch.say('tess', '!join');
+  t.mock.timers.tick(30 * SECOND);
+  assert.equal(made.game.state.phase, 'vote');
+  assert.deepEqual(youtube.listening, []);
+});
+
+test('after the lock the server waits for one more read of YouTube chat, and counts votes by when they were sent', async (t) => {
+  const twitch = stubChat('twitch');
+  const youtube = stubChat('youtube');
+  let lastRead;
+  const asked = [];
+  youtube.flush = () => new Promise((resolve) => { asked.push(Date.now()); lastRead = resolve; });
+  const { app: made, send } = await rpsWith(t, { adapters: [twitch, youtube] });
+  await send('open');
+  twitch.say('tess', '!join');
+  youtube.say('yuri', '!join');
+  t.mock.timers.tick(30 * SECOND);
+  twitch.say('tess', '!rock');
+  t.mock.timers.tick(28 * SECOND);
+  const lockEnded = Date.now();
+  assert.deepEqual(asked, [lockEnded], 'asked for once, when the lock ends');
+  assert.equal(made.game.state.phase, 'lock', 'no reveal before the last read is in');
+  t.mock.timers.tick(2 * SECOND);
+  assert.deepEqual(asked, [lockEnded], 'and not asked for again while it waits');
+  // The read brings one vote typed in time and one typed too late. A Twitch vote that arrives now is too late too.
+  youtube.sayAt = (userId, text, sentAt) => youtube.say(userId, text, { sentAt });
+  youtube.sayAt('yuri', '!paper', lockEnded - 1);
+  youtube.sayAt('yana', '!scissors', lockEnded + 1);
+  twitch.say('tom', '!scissors');
+  assert.deepEqual(made.game.state.voters, { twitch: 1, youtube: 1 });
+  lastRead();
+  await until(() => made.game.state.phase === 'reveal', 'the reveal');
+  assert.deepEqual(made.game.state.result.hands, { twitch: 'rock', youtube: 'paper' });
+});
+
+test('a last read that never comes back does not hold the match up for ever', async (t) => {
+  const youtube = stubChat('youtube');
+  youtube.flush = () => new Promise(() => {});
+  const { app: made, send } = await rpsWith(t, { adapters: [youtube], lastReadMs: 30 });
+  await send('open');
+  youtube.say('yuri', '!join');
+  t.mock.timers.tick(30 * SECOND);
+  youtube.say('yuri', '!rock');
+  t.mock.timers.tick(28 * SECOND);
+  assert.equal(made.game.state.phase, 'lock');
+  await until(() => made.game.state.phase === 'reveal', 'the reveal');
+  assert.equal(made.game.state.result.hands.youtube, 'rock');
+});
+
+test('the disconnect rule: a chat that drops with no votes in gets the round replayed once, then the match ends', async (t) => {
+  const twitch = stubChat('twitch');
+  const youtube = stubChat('youtube');
+  const { app: made, send, state } = await rpsWith(t, { adapters: [twitch, youtube] });
+  await send('settings', { auto: true });
+  await send('open');
+  twitch.say('tess', '!join');
+  youtube.say('yuri', '!join');
+  t.mock.timers.tick(30 * SECOND);
+  twitch.say('tess', '!rock');
+  youtube.report({ status: 'error', detail: 'Could not reach YouTube. Trying again.' });
+  t.mock.timers.tick(28 * SECOND);
+  const replay = await state();
+  assert.equal(replay.phase, 'vote');
+  assert.equal(replay.result, null, 'Twitch chat\'s hand is not shown');
+  assert.match(replay.notice, /^YouTube chat is disconnected and had no votes in\. The round is played again\.$/);
+  twitch.say('tess', '!rock');
+  t.mock.timers.tick(28 * SECOND);
+  const ended = await state();
+  assert.equal(ended.phase, 'idle');
+  assert.equal(ended.winner, null);
+  assert.equal(ended.settings.auto, false);
+  assert.match(ended.notice, /no winner, because YouTube chat is still disconnected/);
+});
+
+test('the disconnect rule: votes already in stand, and a chat that comes back plays on', async (t) => {
+  const twitch = stubChat('twitch');
+  const youtube = stubChat('youtube');
+  const { app: made, send } = await rpsWith(t, { adapters: [twitch, youtube] });
+  await send('open');
+  twitch.say('tess', '!join');
+  youtube.say('yuri', '!join');
+  t.mock.timers.tick(30 * SECOND);
+  twitch.say('tess', '!rock');
+  youtube.say('yuri', '!rock');
+  youtube.report({ status: 'error', detail: 'gone' });
+  t.mock.timers.tick(28 * SECOND);
+  assert.equal(made.game.state.result.outcome, 'draw', 'the vote from before the drop counted');
+  // The draw's replay: YouTube chat is still down and has no votes, so that round is replayed. Then it comes back.
+  t.mock.timers.tick(8 * SECOND);
+  twitch.say('tess', '!rock');
+  t.mock.timers.tick(18 * SECOND);
+  assert.equal(made.game.state.phase, 'vote');
+  assert.match(made.game.state.notice, /played again/);
+  youtube.report({ status: 'connected' });
+  twitch.say('tess', '!rock');
+  youtube.say('yuri', '!paper');
+  t.mock.timers.tick(28 * SECOND);
+  assert.equal(made.game.state.result.outcome, 'youtube');
+  assert.equal(made.game.state.notice, null);
+});
+
+test('the disconnect rule is for a chat that was connected in this match, not for one that never was', async (t) => {
+  // Fake chatters stand in for YouTube chat while the real one is not live. Nobody on that side votes.
+  const youtube = stubChat('youtube', 'error');
+  const { app: made, send } = await rpsWith(t, { adapters: [youtube] });
+  await send('open', { versus: 'chats' });
+  await send('sim-join', { count: 1, side: 'twitch' });
+  await send('sim-join', { count: 1, side: 'youtube' });
+  t.mock.timers.tick(30 * SECOND);
+  await send('sim-say', { name: 'Tess', side: 'twitch', text: '!rock' });
+  t.mock.timers.tick(28 * SECOND);
+  assert.equal(made.game.state.result.outcome, 'twitch', 'the usual rule: nobody voted on one side');
+});
+
+const KEY = 'SECRET-YOUTUBE-KEY';
+/** The real YouTube adapter reading the local stand-in for YouTube's API. `step()` is one read of chat. */
+const withFakeYouTube = async (t, deps = {}) => {
+  const fake = await startFakeYouTube({ pollingIntervalMillis: 5_000 });
+  t.after(() => fake.close());
+  const stepped = steppedSleep();
+  const adapter = createYouTubeAdapter({ apiKey: KEY, videoId: 'VID' }, { apiUrl: fake.apiUrl, sleep: stepped.sleep, ...deps });
+  return { fake, adapter, ...stepped };
+};
+
+test('a whole match of real YouTube chat against the streamer: join, votes, a vote delivered after the lock, and the reveal', async (t) => {
+  const { fake, adapter, step, asleep, release } = await withFakeYouTube(t);
+  const { app: made, send, state } = await rpsWith(t, { adapters: [adapter] });
+  await until(async () => (await state()).chats.find((chat) => chat.platform === 'youtube').status === 'connected', 'YouTube chat to connect');
+  await send('open');
+  assert.deepEqual((await state()).sides, ['streamer', 'youtube']);
+  await asleep();
+  fake.say('Yuri', '!join');
+  await step();
+  assert.deepEqual((await state()).joined, { streamer: 0, youtube: 1 });
+  t.mock.timers.tick(30 * SECOND);
+  fake.say('Yuri', '!rock');
+  fake.say('Yana', '!rock');
+  await step();
+  assert.deepEqual((await state()).voters, { streamer: 0, youtube: 2 }, 'a first vote also joins');
+  assert.equal((await send('pick', { hand: 'rock' })).status, 200);
+  t.mock.timers.tick(28 * SECOND);
+  assert.equal(made.game.state.phase, 'lock', 'waiting for the last read');
+  // Two viewers switch to paper just before the lock ends; YouTube hands the messages over after it. One more is too late.
+  fake.say('Yuri', '!paper', Date.now() - 200);
+  fake.say('Yana', '!paper', Date.now() - 100);
+  fake.say('Yoko', '!scissors', Date.now() + 100);
+  const readsBefore = fake.reads.length;
+  release();
+  await until(() => made.game.state.phase === 'reveal', 'the reveal');
+  assert.equal(fake.reads.length, readsBefore + 1, 'one more read, and no more');
+  const { result } = await state();
+  assert.deepEqual(result.split, { youtube: { rock: 0, paper: 2, scissors: 0 } });
+  assert.deepEqual(result.hands, { streamer: 'rock', youtube: 'paper' });
+  assert.equal(result.outcome, 'youtube');
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(fake.reads.length, readsBefore + 1, 'no reading during the reveal');
+});
+
+test('real YouTube chat drops for good in the middle of a vote: the round is replayed, then the match ends, and no more is read', async (t) => {
+  const { fake, adapter, step, asleep, release } = await withFakeYouTube(t);
+  const twitch = stubChat('twitch');
+  const { app: made, send, state } = await rpsWith(t, { adapters: [twitch, adapter] });
+  await until(async () => (await state()).chats.find((chat) => chat.platform === 'youtube').status === 'connected', 'YouTube chat to connect');
+  await send('open');
+  await asleep();
+  twitch.say('tess', '!join');
+  fake.say('Yuri', '!join');
+  await step();
+  t.mock.timers.tick(30 * SECOND);
+  twitch.say('tess', '!rock');
+  fake.mode = 'ended';
+  release();
+  await until(async () => (await state()).chats.find((chat) => chat.platform === 'youtube').status === 'error', 'the error');
+  const chat = (await state()).chats.find(({ platform }) => platform === 'youtube');
+  assert.match(chat.detail, /stream has ended/);
+  const reads = fake.reads.length;
+  t.mock.timers.tick(28 * SECOND);
+  assert.equal(made.game.state.phase, 'vote', 'no waiting for a last read of a chat that is down');
+  assert.match(made.game.state.notice, /YouTube chat is disconnected/);
+  t.mock.timers.tick(28 * SECOND);
+  assert.equal(made.game.state.phase, 'idle');
+  assert.match(made.game.state.notice, /YouTube chat is still disconnected/);
+  assert.equal(fake.reads.length, reads, 'a stream that has ended is not asked again: every request costs quota');
+});
+
+test('the quota warning: the dashboard is told what a match costs, and warned before a match could run out', async (t) => {
+  const quotaFile = tempFile('quota.json');
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(Date.now());
+  const snapshotWith = async (used) => {
+    writeFileSync(quotaFile, JSON.stringify({ day, used }));
+    const { adapter } = await withFakeYouTube(t, { quotaFile });
+    const made = await appWith(t, { adapters: [adapter] });
+    await until(async () => (await made.state()).chats.find((chat) => chat.platform === 'youtube').status === 'connected', 'YouTube chat to connect');
+    return made;
+  };
+
+  const fresh = await snapshotWith(0);
+  assert.equal((await fresh.state()).youtubeNote, null, 'Trapdoors has its own warning');
+  await fresh.send('settings', { game: 'rps' });
+  const early = await fresh.state();
+  // Finding the chat cost 1 unit. Defaults: a 30 s join, a 20 s vote, an 8 s lock, one read every 5 s, and one read after the lock.
+  assert.equal(early.youtubeNote, 'YouTube chat: this app has used about 1 of YouTube\'s 10,000 free units today. A match of one round uses about 65, or 115 with two draw replays. That is enough for about 153 more matches today.');
+  assert.equal(early.youtubeWarning, null);
+  await fresh.send('settings', { joinSeconds: 60, voteSeconds: 60, graceSeconds: 30 });
+  assert.match((await fresh.state()).youtubeNote, /one round uses about 155, or 245 with two draw replays/);
+
+  const late = await snapshotWith(9_900);
+  await late.send('settings', { game: 'rps' });
+  const warned = await late.state();
+  assert.equal(warned.youtubeWarning, 'YouTube\'s free daily allowance is nearly used up: about 99 units are left by this app\'s count, and a match can use 115. If it runs out during a match, YouTube chat drops out. It resets at midnight Pacific time.');
+  assert.match(warned.youtubeNote, /about 1 more match today/);
+  assert.doesNotMatch(JSON.stringify(warned) + JSON.stringify(early), new RegExp(KEY), 'the key is never in what the pages are sent');
+
+  const none = await appWith(t);
+  await none.send('settings', { game: 'rps' });
+  const without = await none.state();
+  assert.deepEqual([without.youtubeNote, without.youtubeWarning], [null, null], 'YouTube is not set up');
 });
 
 test('the game and both games\' settings are kept across a restart, in the same file as before', async (t) => {

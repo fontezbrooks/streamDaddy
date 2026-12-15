@@ -8,6 +8,8 @@ dist/
 # scratch folders that local tools drop here
 .impeccable/
 .playwright-mcp/
+# This app's count of the YouTube quota units used today.
+.streamdaddy-youtube-quota*.json
 # Settings saved from the dashboard.
 .streamdaddy-settings*.json
 .streamdaddy-settings*.json.tmp

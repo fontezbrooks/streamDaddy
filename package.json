@@ -10,6 +10,7 @@
     "start": "node shared/server.js",
     "test": "node --test",
     "build": "bun run --cwd games/rock-paper-scissors build",
-    "fake-twitch": "node shared/dev/fake-twitch.js"
+    "fake-twitch": "node shared/dev/fake-twitch.js",
+    "fake-youtube": "node shared/dev/fake-youtube.js"
   }
 }

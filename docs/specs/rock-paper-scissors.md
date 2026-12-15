@@ -1,6 +1,6 @@
 # Rock paper scissors: Twitch chat against YouTube chat
 
-A spec, written 14 December 2026. [Build steps](#build-steps) 1 to 4 are built; the rest is not. Platform facts were checked that day against the numbered [sources](#sources). What I could not confirm is marked **not confirmed**.
+A spec, written 14 December 2026. [Build steps](#build-steps) 1 to 5 are built; step 6 is not. Platform facts were checked that day against the numbered [sources](#sources). What I could not confirm is marked **not confirmed**.
 
 Fontez answered the open questions the same day. His answers are in [Decisions](#decisions-14-december-2026) and the rest of the spec follows them. What comes after this proof of concept is in [Next phase](#next-phase-votes-nobody-can-read).
 
@@ -218,7 +218,7 @@ One pull request each.
 2. **The rules, playable with fake chatters.** `rps.js` with tests, the Game setting, simulator sides and fake votes, the public state without the split and the test that proves it, and a bare React dashboard page that runs a whole match and shows the result as text.
 3. **The overlay and full view:** drawn hands, clock, lock, reveal, match over. Also the request for the split and the dashboard's **Show the split**. Built.
 4. **Chat against the streamer.** After this you can play with one chat. Built.
-5. **Real YouTube chat,** straight after, because you stream to both at once (decision 2): listening during votes, the read after the lock, the disconnect rule, the quota warning. After this the first live test is the real game, Twitch against YouTube.
+5. **Real YouTube chat,** straight after, because you stream to both at once (decision 2): listening during votes, the read after the lock, the disconnect rule, the quota warning. After this the first live test is the real game, Twitch against YouTube. Built, and tried only against a local stand-in for YouTube.
 6. **Best of three, clutch pick, streak.** Comeback rule and taunt can follow.
 
 Dropped by the decisions: the YouTube poll, Twitch clicks through Heat, our own Twitch Extension, and removing Trapdoors.
@@ -283,6 +283,29 @@ While building step 4:
 - **The test for the rule now also plays a match against the streamer five times** through the real server, with the same chat votes: no pick, rock, paper, a pick changed during the lock, and a pick made only during the lock. Every message of the public event stream before the reveal must be the same in all five, and so must every answer to the split request. It also checks that the answer to a pick carries nothing and that a pick and "picked" are refused without the control token in every stage. Counting the pick as a voter, and putting the pick in the split, were each tried on purpose: the test failed both times.
 - **Small display changes found on the way:** a side with no votes shows "No votes" in place of three zeros, and match over after a walkover says who did not vote in place of "takes the point" a second time.
 
+While building step 5 (15 December 2026):
+
+- **When YouTube chat is read.** From the moment joining opens to the end of the lock, without a break, and then once more. Not during the reveal or at match over: nothing typed then counts. A draw's replay is read like any round. A chat that is not in the match is not read at all, so a match of Twitch chat against the streamer costs no quota. Trapdoors still reads only while joining is open.
+- **One read is always enough.** Each read asks for the biggest page YouTube gives (2,000 messages), which costs the same as a small one.
+- **The read after the lock.** When the lock ends, the reveal waits for the next read of YouTube chat. The reader keeps the wait YouTube asks for between reads, usually about 5 seconds, so the reveal can come up to that much after the lock. The pages still say "Locking in…"; the fists have finished their pump. A read that has not come back after 10 seconds is given up on and the reveal goes ahead. There is no wait when YouTube chat is not in the match or is down.
+- **A vote counts by the time it was sent.** YouTube gives every message a send time. A vote sent before the lock ended counts even when it arrives after; one sent later does not. A vote sent before this round's vote opened does not count either: one typed while joining was open, or in a round that was thrown away and replayed, which a chat that comes back hands over late. Twitch chat and fake chatters are pushed, so for them the send time is the time of arrival, and one that arrives during the wait is too late.
+- **The streamer's pick has the same end.** A pick after the lock is over is refused, even during the wait, and the earlier pick stands.
+- **Two clocks. Not checked.** The send time is YouTube's clock and the end of the lock is this computer's. If this computer's clock is some seconds off, YouTube votes are cut off that much early or late. Twitch votes are not affected.
+- **What "disconnects" means.** A chat has dropped when it was connected at some time in this match and is not connected at the moment the lock ends. A chat that was never connected in the match, such as a side played by fake chatters, cannot drop.
+- **The disconnect rule, as built.** A dropped chat with votes in keeps them and the round is played. A dropped chat with no votes in has not lost: the round is replayed once, with the full vote time, a fresh pick and nothing revealed of the round that was thrown away. The full view and overlay say "Replay: a chat dropped" under the clock, and the dashboard says which chat. At the end of the replay: if the chat is still down and still has no votes, the match ends with a notice, no winner and auto switched off. If it is back but nobody voted, the usual rule gives the other side the point. "Once" is per round: after a round that was played, a later round can be replayed again.
+- **Against the streamer too.** This changes one line of step 4: if the one chat drops with no votes in, the streamer's pick does not take the point. The round is replayed, then the match ends.
+- **While joining there is no new rule.** A chat that is down sends no `!join`, and the 5-empty-countdowns rule closes the match.
+- **Two kinds of YouTube failure.** One that may pass (no network, a server error, "too many requests"): the dashboard says so, the reader asks again after the usual wait, and it carries on from the same place, so nothing typed meanwhile is lost. One that will not pass by asking (the quota is used up, the stream has ended, the key is refused): the reader stops, because every request costs quota, and does not start again when the next match opens. YouTube chat then stays "not connected" until the server is restarted, and the next matches are played without it.
+- **After a failure that may pass, YouTube chat counts as connected again when the match is over.** Nothing is read between matches, so "connected" only means the chat was found and will be read. Without this a one-minute network fault would turn every later match into Twitch chat against the streamer.
+- **The prices, read again on 15 December 2026** (source 11): a read of chat (`liveChatMessages.list`) costs 5 units, finding the chat at start-up (`videos.list`) costs 1, a project gets 10,000 units a day, and the day ends at midnight Pacific time. A request YouTube refuses is charged too.
+- **What a match costs.** With the default times and a read every 5 seconds: 6 reads while joining, 6 during the vote and the lock, 1 after the lock. That is 13 reads, 65 units. Each draw replay adds 5 reads, 25 units, so a match with both replays is 115. 10,000 units are about 150 one-round matches a day. Still arithmetic: it has not been measured on a real stream, and YouTube can ask for a longer or shorter wait.
+- **The quota warning.** YouTube does not tell an app how much of the allowance is left, so the app counts what it spends itself and keeps the count for the day in `.streamdaddy-youtube-quota.json` in the top folder (git-ignored; it holds the date in California and a number). A restart keeps the count. With YouTube set up, the rock paper scissors dashboard always says what has been used, what a match costs and how many more matches that is. It warns when what is left is less than the longest match, so before a match that could run out. The figures follow the wait YouTube last asked for.
+- **What the count cannot see:** another program using the same key, or a count file that was deleted. Then the warning comes late or not at all. When the quota does run out, YouTube says so, and the dashboard shows that.
+- **The quota figures are in the public state.** They hold no key and come from the settings and the number of reads, never from a vote. The pages on stream do not show them.
+- **Not used: `liveChatMessages.streamList`.** Google now recommends it over repeated reads: the server holds a connection open for about 10 seconds and pushes messages as they come, for 5 units a connection. That is about half the quota, votes would arrive at once, and the wait after the lock would go. It was not built because it cannot be tried without a real live stream, and step 5 had to work against a stand-in. Worth doing after the first real match.
+- **The stand-in.** `npm run fake-youtube` starts the game on port 4749 against a local copy of the two YouTube calls, with links that type in chat, use up the quota, end the stream and cut the network. The tests use the same stand-in.
+- **The test for the rule now also plays the round with real YouTube votes:** YouTube's voters type in the stand-in and reach the game through the real reader, twice, with different hands. One vote is changed and one is cast just before the lock ends, and both are delivered by the read after the lock; a third comes too late. Every message of the public event stream before the reveal must be the same in both runs, none may name a hand, and none may hold the API key. Two leaks were tried on purpose, and the test failed both times: the text of the newest YouTube message put in the chat's status, and a field that depended on the hand of a vote delivered after the lock.
+
 ## Decisions, 14 December 2026
 
 Fontez's answers, in his words.
@@ -315,7 +338,7 @@ The questions that phase has to answer. **None of them is researched.**
 
 ## Sources
 
-All read on 14 December 2026.
+All read on 14 December 2026, unless a source says otherwise.
 
 1. OBS, Browser Source: <https://obsproject.com/kb/browser-source>
 2. Twitch, Extensions overview: <https://dev.twitch.tv/docs/extensions>
@@ -327,7 +350,7 @@ All read on 14 December 2026.
 8. Twitch, Polls: <https://dev.twitch.tv/docs/api/polls>, <https://dev.twitch.tv/docs/api/reference/polls>
 9. YouTube, `liveChatMessages.insert`: <https://developers.google.com/youtube/v3/live/docs/liveChatMessages/insert>
 10. YouTube, `liveChatMessages.transition`: <https://developers.google.com/youtube/v3/live/docs/liveChatMessages/transition>
-11. YouTube, quota costs: <https://developers.google.com/youtube/v3/determine_quota_cost>
+11. YouTube, quota costs: <https://developers.google.com/youtube/v3/determine_quota_cost>. Read again on 15 December 2026, with `liveChatMessages.list` (<https://developers.google.com/youtube/v3/live/docs/liveChatMessages/list>) and `liveChatMessages.streamList` (<https://developers.google.com/youtube/v3/live/docs/liveChatMessages/streamList>).
 12. Google, OAuth for limited-input devices: <https://developers.google.com/identity/protocols/oauth2/limited-input-device>
 13. YouTube, the `liveChatMessage` resource (`pollDetails`): <https://developers.google.com/youtube/v3/live/docs/liveChatMessages>
 14. YouTube Help, live polls: <https://support.google.com/youtube/answer/15268877>
