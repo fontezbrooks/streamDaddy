@@ -987,3 +987,28 @@ test('a streak is against one opponent: another kind of match starts it again', 
   playVote(game, T0 + JOIN_MS, 'rock', null);
   assert.deepEqual(game.state.streak, { side: 'twitch', count: 1 });
 });
+
+// --- the last winner, which the full view shows between matches ---
+
+test('the last winner is the last side that won a match: a match nobody won or that was ended early leaves it, as in Trapdoors', () => {
+  const game = createRps({ seed: 1 });
+  assert.equal(game.state.lastWinner, null);
+  const seen = [];
+  game.onChange(({ phase, lastWinner }) => seen.push([phase, lastWinner]));
+  playMatch(game, WIN);
+  assert.equal(game.state.lastWinner, 'twitch');
+  assert.ok(seen.filter(([phase]) => phase !== 'finished').every(([, lastWinner]) => lastWinner === null), 'not told before the match is over');
+
+  game.endRound();
+  assert.deepEqual([game.state.phase, game.state.lastWinner], ['idle', 'twitch'], 'End match clears the result and not the last winner');
+  game.openJoining(T0);
+  game.endRound();
+  assert.equal(game.state.lastWinner, 'twitch', 'ended early');
+
+  playMatch(game, DRAW);
+  for (let i = 0; i < 2; i++) playVote(game, game.state.endsAt - REPLAY_VOTE_MS, ...DRAW);
+  assert.deepEqual([game.state.phase, game.state.winner, game.state.lastWinner], ['finished', null, 'twitch'], 'nobody won');
+
+  playMatch(game, LOSS);
+  assert.equal(game.state.lastWinner, 'youtube');
+});

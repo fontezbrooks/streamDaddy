@@ -1,7 +1,7 @@
 // What the overlay and the full view work out from the public state, kept apart from React so it can be tested here.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clock, shownHand, verdict, pump, PUMPS, sideNames, pickNote, splitText, whyWon, scoreLine, clutchName, streakText, overDetail } from '../web/src/view.js';
+import { clock, shownHand, verdict, pump, PUMPS, sideNames, pickNote, splitText, whyWon, scoreLine, clutchName, streakText, overDetail, lastWinnerText } from '../web/src/view.js';
 
 const SIDE_NAMES = { twitch: 'Twitch chat', youtube: 'YouTube chat' };
 const result = (twitch, youtube, outcome) => ({ hands: { twitch, youtube }, tied: { twitch: false, youtube: false }, outcome });
@@ -150,4 +150,10 @@ test('the house is named for a round it picked, and not as the winner of a match
   const house = thrown({ twitch: 'rock', streamer: 'paper' }, 'streamer', true);
   assert.equal(sideNames(scored('reveal', { sides: AGAINST, result: house })).streamer, 'The house');
   assert.equal(sideNames(scored('finished', { sides: AGAINST, result: house })).streamer, 'The streamer');
+});
+
+test('between matches: the last winner, by the name of the side, or that nobody won yet', () => {
+  assert.equal(lastWinnerText({ lastWinner: null }), 'Waiting for the streamer');
+  assert.equal(lastWinnerText({ lastWinner: 'youtube' }), 'Last winner: YouTube chat');
+  assert.equal(lastWinnerText({ lastWinner: 'streamer' }), 'Last winner: The streamer');
 });

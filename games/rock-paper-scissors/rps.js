@@ -112,7 +112,7 @@ export function createRps({ seed, ...overrides } = {}) {
   const checked = checkSettings(given);
   if (!checked.ok) throw new Error(checked.error);
   const rng = createRng(seed ?? randomInt(2 ** 32));
-  let state = Object.freeze({ phase: 'idle', ...cleared(SIDES), settings: Object.freeze({ ...DEFAULT_SETTINGS, ...checked.settings }), target: checked.settings.pointsToWin ?? DEFAULT_SETTINGS.pointsToWin, streak: null, notice: null });
+  let state = Object.freeze({ phase: 'idle', ...cleared(SIDES), settings: Object.freeze({ ...DEFAULT_SETTINGS, ...checked.settings }), target: checked.settings.pointsToWin ?? DEFAULT_SETTINGS.pointsToWin, streak: null, lastWinner: null, notice: null });
   /** Everyone who joined or voted this match. */
   let members = new Set();
   /** @type {Map<string, {side: string, hand: string, name: string}>} this round's votes, one per person */
@@ -215,7 +215,8 @@ export function createRps({ seed, ...overrides } = {}) {
     const isLonger = state.streak?.side === winner && streakOpponents === opponents;
     streakOpponents = opponents;
     const streak = winner && { side: winner, count: isLonger ? state.streak.count + 1 : 1 };
-    update({ phase: 'finished', winner, streak, endsAt: state.settings.auto ? now + WINNER_PAUSE_MS : null });
+    // The last side that won a match. One that nobody won, or that was stopped, leaves it: Trapdoors' last winner stays then too.
+    update({ phase: 'finished', winner, lastWinner: winner ?? state.lastWinner, streak, endsAt: state.settings.auto ? now + WINNER_PAUSE_MS : null });
   };
 
   return {
