@@ -12,5 +12,6 @@
     "checkJs": true,
     "types": ["vite/client"]
   },
-  "include": ["web/src", "vite.config.ts"]
+  "include": ["shared/ui", "shared/home", "games/*/web", "vite.config.ts"],
+  "exclude": ["**/dist"]
 }

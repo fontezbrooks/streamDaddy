@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { readFileSync, readdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,11 +14,25 @@ import { startFakeYouTube, typingInto } from '../dev/fake-youtube.js';
 
 let app, base;
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const PAGES = join(REPO_ROOT, 'games', 'trapdoors', 'public');
 const TOKEN = 'test-token';
 
+/** Stands in for the built pages, so these tests need no build: each file says which page it is and has a place for the token. */
+const builtPages = () => {
+  const dir = mkdtempSync(join(tmpdir(), 'streamdaddy-pages-'));
+  for (const [file, name] of [
+    ['shared/home/index.html', 'home page'], ['games/trapdoors/web/index.html', 'Trapdoors dashboard'],
+    ['games/rock-paper-scissors/web/index.html', 'rock paper scissors dashboard'], ['games/rock-paper-scissors/web/stage.html', 'rock paper scissors stage'],
+  ]) {
+    mkdirSync(join(dir, file, '..'), { recursive: true });
+    writeFileSync(join(dir, file), `<title>${name}</title><meta content="__CONTROL_TOKEN__">`);
+  }
+  mkdirSync(join(dir, 'assets'));
+  writeFileSync(join(dir, 'assets', 'index-Ab_1-2.js'), 'built();');
+  return dir;
+};
+
 before(async () => {
-  app = createApp({ token: TOKEN, seed: 3 });
+  app = createApp({ token: TOKEN, seed: 3, pagesDir: builtPages() });
   await app.listen(0);
   base = `http://127.0.0.1:${app.port}`;
 });
@@ -65,9 +79,9 @@ test('other sites get no permission to read responses', async () => {
   assert.equal(res.headers.get('access-control-allow-origin'), null);
 });
 
-test('only the dashboard page carries the control token', async () => {
+test('only the home page and the dashboards carry the control token', async () => {
   const page = async (path) => (await fetch(base + path)).text();
-  assert.ok((await page('/dashboard')).includes(TOKEN));
+  for (const path of ['/', '/dashboard', '/trapdoors', '/rps']) assert.ok((await page(path)).includes(TOKEN), path);
   assert.ok(!(await page('/full')).includes(TOKEN));
   assert.ok(!(await page('/overlay')).includes(TOKEN));
 });
@@ -108,8 +122,12 @@ test('files outside the public folder are not served', async () => {
 });
 
 test('pages never build HTML from chat data', () => {
-  for (const file of readdirSync(PAGES)) {
-    assert.doesNotMatch(readFileSync(join(PAGES, file), 'utf8'), /innerHTML|outerHTML|insertAdjacentHTML|document\.write/, file);
+  const folders = ['games/trapdoors/public', 'games/trapdoors/web', 'games/rock-paper-scissors/web', 'shared/ui', 'shared/home'];
+  const files = folders.flatMap((folder) => readdirSync(join(REPO_ROOT, folder), { recursive: true }).map((file) => join(REPO_ROOT, folder, file)))
+    .filter((file) => /\.(html|js|tsx?)$/.test(file) && !/node_modules|dist/.test(file));
+  assert.ok(files.length > 10);
+  for (const file of files) {
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /innerHTML|outerHTML|insertAdjacentHTML|document\.write/i, file);
   }
 });
 
@@ -851,22 +869,43 @@ test('a settings file saved before there were two games still loads, and a bad g
   }
 });
 
-test('the rock paper scissors page: only its own built files are served, and it says so when not built', async () => {
+test('the pages: the home page at / and /dashboard, and a dashboard for each game', async () => {
+  for (const [path, name] of [['/', 'home page'], ['/dashboard', 'home page'], ['/trapdoors', 'Trapdoors dashboard'], ['/rps', 'rock paper scissors dashboard']]) {
+    const res = await fetch(base + path);
+    assert.equal(res.status, 200, path);
+    assert.match(res.headers.get('content-type'), /^text\/html/);
+    assert.match(res.headers.get('content-security-policy'), /^default-src 'self'/, path);
+    assert.match(await res.text(), new RegExp(`<title>${name}</title>`), path);
+  }
+  const asset = await fetch(`${base}/assets/index-Ab_1-2.js`);
+  assert.equal(await asset.text(), 'built();');
+  assert.match(asset.headers.get('content-type'), /^text\/javascript/);
+});
+
+test('only built files are served from the built pages, and only the design files from the library', async () => {
   const host = { Host: `127.0.0.1:${app.port}` };
-  assert.equal(await rawGet('/rps/assets/../../../rps.js', host), 404);
-  assert.equal(await rawGet('/rps/assets/%2e%2e%2f%2e%2e%2f%2e%2e%2frps.js', host), 404);
-  assert.equal(await rawGet('/rps/assets/nothing.js', host), 404);
-  const res = await fetch(`${base}/rps`);
-  if (res.status === 200) return assert.ok((await res.text()).includes(TOKEN), 'built: the page carries the control token');
-  assert.equal(res.status, 404);
-  assert.match((await res.json()).error, /bun install/);
+  for (const path of ['/assets/../../package.json', '/assets/%2e%2e%2f%2e%2e%2fpackage.json', '/assets/nothing.js', '/assets/', '/ui/live.ts', '/shared/home/index.html', '/constructor', '/__proto__']) {
+    assert.equal(await rawGet(path, host), 404, path);
+  }
+  // The plain pages shown on stream take their colours from the library without a build.
+  const tokens = await fetch(`${base}/ui/tokens.css`);
+  assert.match(tokens.headers.get('content-type'), /^text\/css/);
+  assert.match(await tokens.text(), /--gold:/);
+  for (const path of ['/full', '/overlay']) assert.match(await (await fetch(base + path)).text(), /href="\/ui\/tokens\.css"/, path);
+});
+
+test('pages that are not built say what to run', async (t) => {
+  const { app: made } = await appWith(t, { pagesDir: mkdtempSync(join(tmpdir(), 'streamdaddy-pages-')) });
+  for (const path of ['/', '/dashboard', '/trapdoors', '/rps']) {
+    const res = await fetch(`http://127.0.0.1:${made.port}${path}`);
+    assert.equal(res.status, 404, path);
+    assert.match((await res.json()).error, /bun run start/, path);
+  }
 });
 
 // The addresses a streamer put in OBS never change: /full and /overlay show whichever game is selected.
 test('the full view and overlay addresses serve the selected game\'s page', async (t) => {
-  const built = mkdtempSync(join(tmpdir(), 'streamdaddy-rps-'));
-  writeFileSync(join(built, 'stage.html'), '<title>rock paper scissors stage</title><meta content="__CONTROL_TOKEN__">');
-  const { send, app: made } = await appWith(t, { rpsDir: built });
+  const { send, app: made } = await appWith(t, { pagesDir: builtPages() });
   const page = async (path) => {
     const res = await fetch(`http://127.0.0.1:${made.port}${path}`);
     assert.equal(res.status, 200, path);
@@ -881,20 +920,196 @@ test('the full view and overlay addresses serve the selected game\'s page', asyn
     assert.match(body, /rock paper scissors stage/, `${path} with rock paper scissors selected`);
     assert.ok(!body.includes(TOKEN), 'a page shown on stream never carries the control token');
   }
-  assert.match(await page('/dashboard'), /Trapdoors/, 'the Trapdoors dashboard stays at its address');
+  assert.match(await page('/trapdoors'), /Trapdoors/, 'the Trapdoors dashboard stays at its address');
 
   await send('settings', { game: 'trapdoors' });
   assert.match(await page('/full'), /Trapdoors/);
 });
 
 test('with rock paper scissors selected but not built, the addresses still answer with the Trapdoors pages, which show nothing', async (t) => {
-  const { send, app: made } = await appWith(t, { rpsDir: mkdtempSync(join(tmpdir(), 'streamdaddy-rps-')) });
+  const { send, app: made } = await appWith(t, { pagesDir: mkdtempSync(join(tmpdir(), 'streamdaddy-pages-')) });
   await send('settings', { game: 'rps' });
   for (const path of ['/full', '/overlay']) {
     const res = await fetch(`http://127.0.0.1:${made.port}${path}`);
     assert.equal(res.status, 200, path);
     assert.match(await res.text(), /Trapdoors/);
   }
+});
+
+// --- choosing a game ---
+
+const errorOf = async (res) => [res.status, (await res.json()).error];
+
+test('choosing the other game while a round is on is refused, and only a request that says so ends the round', async (t) => {
+  const { send, state } = await appWith(t);
+  assert.equal((await state()).isOn, false);
+  await send('settings', { auto: true });
+  await send('open');
+  assert.equal((await state()).isOn, true);
+  const [status, error] = await errorOf(await send('settings', { game: 'rps' }));
+  assert.equal(status, 409);
+  assert.match(error, /End the match or round/);
+  assert.equal((await send('settings', { game: 'rps', end: 'yes' })).status, 409, 'only true ends it');
+  assert.equal((await send('settings', { game: 'rps', end: true, voteSeconds: 1 })).status, 409);
+  assert.equal((await state()).phase, 'joining', 'a refused change ends nothing');
+
+  assert.equal((await send('settings', { game: 'rps', end: true })).status, 200);
+  const rps = await state();
+  assert.deepEqual([rps.game, rps.phase, rps.isOn], ['rps', 'idle', false]);
+  await send('open');
+  assert.equal((await send('settings', { game: 'rps', end: true })).status, 200);
+  assert.equal((await state()).phase, 'joining', 'choosing the game that is already on ends nothing');
+  await send('settings', { game: 'trapdoors', end: true });
+  const back = await state();
+  assert.deepEqual([back.game, back.phase, back.settings.auto], ['trapdoors', 'idle', false], 'ended as End round does');
+});
+
+test('a round that is over is not "on": the other game can be chosen without asking, unless auto is about to open the next one', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
+  const { app: made, send, state } = await appWith(t);
+  const finish = async () => {
+    await send('open');
+    await send('sim-join', { count: 2 });
+    await send('start');
+    t.mock.timers.tick(60_000);
+    assert.equal(made.game.state.phase, 'finished');
+  };
+  await finish();
+  assert.equal((await state()).isOn, false);
+  await send('settings', { auto: true });
+  assert.equal((await state()).isOn, true, 'the next round opens by itself');
+  assert.equal((await send('settings', { game: 'rps' })).status, 409);
+  await send('settings', { auto: false });
+  assert.equal((await send('settings', { game: 'rps' })).status, 200);
+  await send('settings', { game: 'trapdoors' });
+  assert.equal((await state()).phase, 'idle');
+});
+
+test('the pages are told which real chats are in the round or the match', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
+  const real = async (state) => (await state()).realChats;
+  const none = await appWith(t);
+  await none.send('open');
+  assert.deepEqual(await real(none.state), [], 'fake chatters are not a real chat');
+
+  const twitch = stubChat('twitch');
+  const youtube = stubChat('youtube', 'error');
+  const { app: made, send, state } = await appWith(t, { adapters: [twitch, youtube] });
+  assert.deepEqual(await real(state), [], 'no round is on');
+  await send('open');
+  assert.deepEqual(await real(state), ['twitch']);
+  youtube.report({ status: 'connected' });
+  assert.deepEqual(await real(state), ['twitch', 'youtube'], 'connected while joining is open');
+  await send('end');
+  youtube.report({ status: 'error' });
+  await send('open');
+  await send('sim-join', { count: 2 });
+  await send('start');
+  youtube.report({ status: 'connected' });
+  assert.equal(made.game.state.phase, 'running');
+  assert.deepEqual(await real(state), ['twitch'], 'too late for this round');
+
+  await send('settings', { game: 'rps', end: true });
+  await send('open');
+  assert.deepEqual(await real(state), ['twitch', 'youtube']);
+  twitch.report({ status: 'error' });
+  assert.deepEqual(await real(state), ['twitch', 'youtube'], 'a chat that dropped is still in the match');
+  await send('end');
+  await send('open');
+  twitch.report({ status: 'connected' });
+  assert.deepEqual((await state()).sides, ['streamer', 'youtube']);
+  assert.deepEqual(await real(state), ['youtube'], 'Twitch chat is not a side of this match');
+});
+
+// --- the YouTube link ---
+
+const VIDEO = 'dQw4w9WgXcQ';
+const NEXT_VIDEO = 'abcdefghij-';
+
+/** The whole app with the real YouTube adapter, a key and no stream yet, as main() makes it. */
+const appWithKey = async (t, options = {}) => {
+  const fake = await startFakeYouTube();
+  t.after(() => fake.close());
+  const made = await appWith(t, { adapters: [createYouTubeAdapter({ apiKey: KEY }, { apiUrl: fake.apiUrl })], ...options });
+  return { fake, ...made };
+};
+
+test('a pasted YouTube link takes effect without a restart, is replaced by the next one and survives a restart', async (t) => {
+  const settingsFile = tempFile('settings.json');
+  const { fake, send, state } = await appWithKey(t, { settingsFile });
+  assert.deepEqual((await state()).youtube, { hasKey: true, videoId: null });
+  assert.equal((await youtubeIn(state)).status, 'off');
+  assert.equal(fake.requests.length, 0);
+
+  assert.equal((await send('youtube-link', { link: `https://www.youtube.com/live/${VIDEO}?feature=share` })).status, 200);
+  await youtubeIs(state, 'connected');
+  assert.deepEqual((await state()).youtube, { hasKey: true, videoId: VIDEO });
+  assert.equal(fake.requests.at(-1).params.id, VIDEO);
+
+  for (const link of ['https://www.youtube.com/@name/live', 'hello', undefined]) {
+    const [status, error] = await errorOf(await send('youtube-link', { link }));
+    assert.equal(status, 409);
+    assert.match(error, /[Pp]aste/);
+  }
+  assert.equal((await state()).youtube.videoId, VIDEO, 'a refused link changes nothing');
+
+  await send('youtube-link', { link: `youtu.be/${NEXT_VIDEO}` });
+  await until(() => fake.requests.at(-1).params.id === NEXT_VIDEO, 'the new stream to be asked for');
+  assert.equal(JSON.parse(readFileSync(settingsFile, 'utf8')).youtubeVideoId, NEXT_VIDEO);
+
+  // A restart during the stream keeps it, and asks for that stream at once.
+  const again = await appWithKey(t, { settingsFile });
+  await youtubeIs(again.state, 'connected');
+  assert.equal(again.fake.requests[0].params.id, NEXT_VIDEO);
+
+  // The next day: the saved stream has ended.
+  const ended = { liveStreamingDetails: { actualEndTime: '2026-12-15T10:00:00Z' } };
+  const nextDay = await startFakeYouTube();
+  t.after(() => nextDay.close());
+  nextDay.videos.set(NEXT_VIDEO, ended);
+  const late = await appWith(t, { settingsFile, adapters: [createYouTubeAdapter({ apiKey: KEY }, { apiUrl: nextDay.apiUrl })] });
+  await youtubeIs(late.state, 'error');
+  assert.match((await youtubeIn(late.state)).detail, /stream has ended\. Paste the link of the new one/);
+  assert.doesNotMatch(JSON.stringify(await late.state()) + readFileSync(settingsFile, 'utf8'), new RegExp(KEY));
+
+  // Disconnect forgets the stream.
+  assert.equal((await late.send('youtube-disconnect')).status, 200);
+  assert.deepEqual((await late.state()).youtube, { hasKey: true, videoId: null });
+  assert.equal((await youtubeIn(late.state)).status, 'off');
+  assert.ok(!('youtubeVideoId' in JSON.parse(readFileSync(settingsFile, 'utf8'))));
+});
+
+test('the YouTube link is a control action, and without an API key it says how to add one', async (t) => {
+  const settingsFile = tempFile('settings.json');
+  writeFileSync(settingsFile, JSON.stringify({ joinSeconds: 45, youtubeVideoId: VIDEO }));
+  const { app: made, send, state } = await appWith(t, { settingsFile });
+  assert.equal(made.game.state.settings.joinSeconds, 45, 'the settings in the same file still load');
+  assert.equal((await state()).youtube.hasKey, false);
+  const [status, error] = await errorOf(await send('youtube-link', { link: VIDEO }));
+  assert.equal(status, 409);
+  assert.match(error, /YOUTUBE_API_KEY.*\.env/);
+  for (const path of ['youtube-link', 'youtube-disconnect']) {
+    const res = await fetch(`http://127.0.0.1:${made.port}/api/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ link: VIDEO }) });
+    assert.equal(res.status, 403, path);
+  }
+  // The stream is kept for when the key is there. A saved id that is not one is forgotten, and the settings stay.
+  await send('settings', { joinSeconds: 50 });
+  assert.equal(JSON.parse(readFileSync(settingsFile, 'utf8')).youtubeVideoId, VIDEO);
+  writeFileSync(settingsFile, JSON.stringify({ joinSeconds: 45, youtubeVideoId: '../../etc' }));
+  const odd = await appWithKey(t, { settingsFile });
+  assert.equal(odd.app.game.state.settings.joinSeconds, 45);
+  assert.deepEqual((await odd.state()).youtube, { hasKey: true, videoId: null });
+});
+
+test('a link pasted during a round: that round hears the new stream', async (t) => {
+  const { fake, app: made, send, state } = await appWithKey(t);
+  await send('open');
+  await send('youtube-link', { link: VIDEO });
+  await youtubeIs(state, 'connected');
+  await until(() => fake.open === 1, 'the connection');
+  fake.say('Yuri', '!join', Date.now() + 1_000);
+  await until(() => made.game.state.players.length === 1, 'the player');
+  assert.deepEqual((await state()).realChats, ['youtube']);
 });
 
 // A streamer's saved settings and older sign-in are found by these paths; moving them would lose both.

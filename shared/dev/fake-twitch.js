@@ -224,9 +224,11 @@ export async function startFakeTwitch({ interval = 5 } = {}) {
 }
 
 if (import.meta.main) {
+  const { prepare } = await import('../prepare.js');
   const { createApp } = await import('../server.js');
   const { createTwitchAuth } = await import('../twitch-auth.js');
   const { createTwitchAdapter } = await import('../adapters/twitch.js');
+  prepare();
   const fake = await startFakeTwitch();
   const deps = { fetch: fake.fetch, WebSocket: fake.WebSocket };
   const auth = createTwitchAuth({ clientId: fake.clientId, tokenFile: new URL('../../.twitch-tokens.fake.json', import.meta.url) }, deps);
@@ -234,8 +236,8 @@ if (import.meta.main) {
   await app.listen(Number(process.env.PORT) || 4748);
   process.stdout.write([
     'streamDaddy is running against a FAKE Twitch. Nothing here talks to the real Twitch.',
-    `  Dashboard:         http://127.0.0.1:${app.port}/dashboard`,
-    '  Press Connect Twitch there, then open one of these in a browser:',
+    `  Open this:         http://127.0.0.1:${app.port}/`,
+    '  Press Connect Twitch there, or on either dashboard, then open one of these in a browser:',
     `  Approve sign-in:   ${fake.url}/fake/approve`,
     `  Refuse sign-in:    ${fake.url}/fake/deny`,
     `  Let the code expire: ${fake.url}/fake/expire-code`,

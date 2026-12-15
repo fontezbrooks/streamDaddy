@@ -7,11 +7,22 @@
   "engines": { "node": ">=22.4" },
   "workspaces": ["shared", "games/*"],
   "scripts": {
-    "start": "node shared/server.js",
+    "start": "node shared/start.js",
     "test": "node --test",
-    "build": "bun run --cwd games/rock-paper-scissors build",
+    "build": "vite build",
+    "check": "tsc",
     "fake-twitch": "node shared/dev/fake-twitch.js",
     "fake-youtube": "node shared/dev/fake-youtube.js",
     "test-hidden-votes": "node shared/dev/hidden-votes.js"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.3"
   }
 }

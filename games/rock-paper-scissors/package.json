@@ -1,18 +1,5 @@
 {
   "name": "@streamdaddy/rock-paper-scissors",
   "private": true,
-  "type": "module",
-  "scripts": {
-    "build": "tsc && vite build"
-  },
-  "dependencies": {
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
-  },
-  "devDependencies": {
-    "@types/react": "^19.3.4",
-    "@types/react-dom": "^19.3.0",
-    "typescript": "^7.0.2",
-    "vite": "^8.4.3"
-  }
+  "type": "module"
 }
