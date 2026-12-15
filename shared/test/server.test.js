@@ -285,14 +285,7 @@ test('settings: bad ones are refused with a reason, good ones are kept across a 
   assert.deepEqual((await first.state()).settings, wanted);
 
   const second = await appWith(t, { settingsFile, settings: { maxPlayers: 20 } });
-  assert.deepEqual(second.app.game.state.settings, wanted, 'saved settings win over the starting value');
-
-  // End round switches auto off, and that is remembered too.
-  await second.send('open');
-  await second.send('end');
-  await until(() => JSON.parse(readFileSync(settingsFile, 'utf8')).auto === false, 'auto off saved');
-  const third = await appWith(t, { settingsFile });
-  assert.equal(third.app.game.state.settings.auto, false);
+  assert.deepEqual(second.app.game.state.settings, { ...wanted, auto: false }, 'saved settings win over the starting value, and auto is off at every start');
 });
 
 test('a damaged or tampered settings file falls back to the defaults', async (t) => {
@@ -855,13 +848,40 @@ test('the game and both games\' settings are kept across a restart, in the same 
   assert.equal(second.app.game.state.settings.maxPlayers, 20);
 });
 
-test('rock paper scissors starts with auto off, also when it was on at the last stop; Trapdoors keeps its own', async (t) => {
-  const settingsFile = join(mkdtempSync(join(tmpdir(), 'streamdaddy-settings-')), 'settings.json');
-  writeFileSync(settingsFile, '{"auto":true,"game":"rps","rps":{"joinSeconds":45,"auto":true}}');
+test('both games start with auto off, also when it was on at the last stop', async (t) => {
+  const settingsFile = tempFile('settings.json');
+  writeFileSync(settingsFile, '{"joinSeconds":45,"auto":true,"game":"trapdoors","rps":{"joinSeconds":50,"auto":true}}');
   const { app: made, send } = await appWith(t, { settingsFile });
   assert.deepEqual([made.game.state.settings.joinSeconds, made.game.state.settings.auto], [45, false]);
-  await send('settings', { game: 'trapdoors' });
-  assert.equal(made.game.state.settings.auto, true);
+  await send('settings', { game: 'rps' });
+  assert.deepEqual([made.game.state.settings.joinSeconds, made.game.state.settings.auto], [50, false]);
+});
+
+test('in every stage of a Trapdoors round, End round stops it and what auto would open, and Open round works at once', async (t) => {
+  const { app: made, send } = await appWith(t);
+  const trapdoors = made.game;
+  for (const stage of ['idle', 'joining', 'running', 'finished']) {
+    await send('settings', { auto: true });
+    if (stage !== 'idle') await send('open');
+    if (stage === 'running' || stage === 'finished') {
+      await send('sim-join', { count: 2 });
+      await send('start');
+    }
+    if (stage === 'finished') {
+      const { startedAt, durationMs } = trapdoors.state.round;
+      trapdoors.tick(startedAt + durationMs);
+      assert.ok(trapdoors.state.reopenAt, 'auto is waiting to open the next round');
+    }
+    assert.equal(trapdoors.state.phase, stage);
+    assert.equal((await send('end')).status, 200, stage);
+    const { phase, joinEndsAt, reopenAt, settings } = trapdoors.state;
+    assert.deepEqual([phase, joinEndsAt, reopenAt, settings.auto], ['idle', null, null, false], stage);
+    trapdoors.tick(Date.now() + 60 * 60 * 1000);
+    assert.equal(trapdoors.state.phase, 'idle', `nothing opens by itself after ${stage}`);
+    assert.equal((await send('open')).status, 200, stage);
+    assert.equal(trapdoors.state.phase, 'joining', stage);
+    await send('end');
+  }
 });
 
 test('in every stage of a match the split is answered, End match stops it and what auto would open, and Open match works at once', async (t) => {

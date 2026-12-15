@@ -1,6 +1,6 @@
 // The Trapdoors dashboard. Everything shown comes from the public event stream; the buttons send control actions.
 import { OtherGameCard } from '../../../../shared/ui/ChooseGame';
-import { ObsCard, RealChats, SettingsCard, TestingCard } from '../../../../shared/ui/cards';
+import { AutoSwitch, ObsCard, RealChats, SettingsCard, TestingCard } from '../../../../shared/ui/cards';
 import { Button, Card, ErrorLine, Field, Hint, Page, PlayerChip, Row, StatusLine, Timer } from '../../../../shared/ui/components';
 import { Connections } from '../../../../shared/ui/Connections';
 import { useAction } from '../../../../shared/ui/control';
@@ -50,6 +50,7 @@ function RoundCard({ state, now }: { state: Round; now: number }) {
         <Button disabled={phase !== 'joining' || players.length < MIN_PLAYERS} onClick={() => void act('start')}>Start now</Button>
         <Button kind="danger" disabled={phase === 'idle'} onClick={() => void act('end')}>End round</Button>
       </Row>
+      <AutoSwitch label="Auto rounds: after a round, open the next one by itself" isOn={state.settings.auto} act={act} />
       <ErrorLine>{error}</ErrorLine>
       <RealChats state={state} word="round" />
       <p>Last winner: <strong>{lastWinner ? `${lastWinner.name} (${PLATFORM_NAMES[lastWinner.platform] ?? lastWinner.platform})` : 'none yet'}</strong></p>
@@ -61,8 +62,8 @@ function RoundCard({ state, now }: { state: Round; now: number }) {
 function Settings({ settings }: { settings: Settings }) {
   return (
     <SettingsCard
-      title="Round settings" settings={settings} autoLabel="Auto: after a winner, open the next round by itself"
-      hint="Auto and the player limit apply at once. The countdown and the round length apply from the next countdown and the next round. Small rounds finish sooner than the longest round: 30 seconds plus 3 seconds a player, at least a minute. Settings are kept when the game restarts."
+      title="Round settings" settings={settings}
+      hint="The player limit applies at once. The countdown and the round length apply from the next countdown and the next round. Small rounds finish sooner than the longest round: 30 seconds plus 3 seconds a player, at least a minute. Settings are kept when the game restarts."
     >
       <Field label="Join countdown (seconds)" name="joinSeconds" type="number" min={5} max={600} required defaultValue={settings.joinSeconds} />
       <Field label="Longest round (seconds)" name="roundSeconds" type="number" min={10} max={3600} required defaultValue={settings.roundSeconds} />

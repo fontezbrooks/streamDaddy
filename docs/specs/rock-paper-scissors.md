@@ -413,7 +413,7 @@ Fontez played the first match with the real Twitch and YouTube chats at once. Th
 - **The cause.** A browser opens at most six connections to one address, for all its tabs together, and each open page held one for its live stream. With six pages open nothing else got through. This was reproduced with stand-in chats; how many pages were open in that match is not known. The server was not at fault: it answers the split in every stage.
 - **A tab nobody looks at lets go of its stream,** and gets the whole state again when it is looked at. In OBS the stream stays open: OBS has connections of its own, and a source must be right the moment its scene is shown. Both games' pages use the one `shared/ui/stream.js`.
 - **Show the split asks again a second after the last answer,** so never two at once. Every request from a page is given up on after 5 seconds, and the page says why.
-- **Auto rematch is off at every start.** It was kept like the other settings, so once on it opened matches by itself at the next stream too. Trapdoors' auto is still kept. The switch is under the match buttons and applies at once. The rounds inside a match still follow on by themselves.
+- **Auto rematch is off at every start.** It was kept like the other settings, so once on it opened matches by itself at the next stream too. Trapdoors' auto works the same way. The switch is under the match buttons and applies at once. The rounds inside a match still follow on by themselves.
 
 ## Sources
 

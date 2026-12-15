@@ -95,8 +95,8 @@ function savedSettings(file) {
   try {
     const { game = GAME_NAMES[0], rps = {}, youtubeVideoId, ...trapdoors } = JSON.parse(readFileSync(file, 'utf8'));
     const good = GAME_NAMES.includes(game) && checkSettings(trapdoors).ok && checkRpsSettings(rps).ok;
-    // Auto rematch is for the stream it was switched on in: a start that opens matches by itself is a surprise.
-    return good ? { game, trapdoors, rps: { ...rps, auto: false }, videoId: isVideoId(youtubeVideoId) ? youtubeVideoId : null } : nothing;
+    // Auto is for the stream it was switched on in: a start that opens rounds or matches by itself is a surprise.
+    return good ? { game, trapdoors: { ...trapdoors, auto: false }, rps: { ...rps, auto: false }, videoId: isVideoId(youtubeVideoId) ? youtubeVideoId : null } : nothing;
   } catch {
     return nothing;
   }
