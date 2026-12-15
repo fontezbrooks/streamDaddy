@@ -1,7 +1,7 @@
 // What the overlay and the full view work out from the public state, kept apart from React so it can be tested here.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clock, shownHand, verdict, pump, PUMPS, sideNames, pickNote, splitText, whyWon } from '../web/src/view.js';
+import { clock, shownHand, verdict, pump, PUMPS, sideNames, pickNote, splitText, whyWon, scoreLine, clutchName, streakText, overDetail } from '../web/src/view.js';
 
 const SIDE_NAMES = { twitch: 'Twitch chat', youtube: 'YouTube chat' };
 const result = (twitch, youtube, outcome) => ({ hands: { twitch, youtube }, tied: { twitch: false, youtube: false }, outcome });
@@ -110,4 +110,44 @@ test('match over says why the winner won, without saying "takes the point" under
   assert.equal(whyWon(result('scissors', 'paper', 'twitch'), SIDE_NAMES), 'Scissors cut paper');
   assert.equal(whyWon(result(null, 'rock', 'youtube'), SIDE_NAMES), 'Twitch chat did not vote');
   assert.equal(whyWon(thrown({ twitch: null, streamer: 'rock' }, 'streamer'), { twitch: 'Twitch chat', streamer: 'The streamer' }), 'Twitch chat did not vote');
+});
+
+// --- best of three, the clutch pick and the streak ---
+
+const CHATS = ['twitch', 'youtube'];
+const scored = (phase, extra = {}) => match(phase, { sides: CHATS, target: 2, round: 2, score: { twitch: 1, youtube: 0 }, winner: null, streak: null, ...extra });
+
+test('the score is shown only when there is more than one point to win', () => {
+  assert.equal(scoreLine(scored('vote')), '1 – 0');
+  assert.equal(scoreLine(scored('vote', { target: 1 })), null);
+});
+
+test('the clutch pick is not looked at before the reveal, and not at match over', () => {
+  const held = { ...result('rock', 'scissors', 'twitch'), clutch: { side: 'twitch', name: 'Tess' } };
+  // A result must never be in the state this early. If a bug put one there, the page still names nobody.
+  for (const phase of ['idle', 'joining', 'vote', 'lock', 'finished']) assert.equal(clutchName(scored(phase, { result: held })), null, phase);
+  assert.equal(clutchName(scored('reveal', { result: held })), 'Tess');
+  assert.equal(clutchName(scored('reveal', { result: { ...held, clutch: null } })), null);
+});
+
+test('match over: the streak from the second win on', () => {
+  const won = (count) => scored('finished', { winner: 'twitch', streak: { side: 'twitch', count } });
+  assert.equal(streakText(won(1)), null);
+  assert.equal(streakText(won(3)), 'Twitch chat has won 3 in a row');
+  assert.equal(streakText(scored('vote', { streak: { side: 'twitch', count: 3 } })), null, 'only at match over');
+  assert.equal(streakText(scored('finished', { sides: AGAINST, winner: 'streamer', streak: { side: 'streamer', count: 2 }, result: thrown({ twitch: 'rock', streamer: 'paper' }, 'streamer', true) })), 'The streamer has won 2 in a row');
+});
+
+test('match over says the score when there is more than one point to win, and why when there is one', () => {
+  const last = result('rock', 'scissors', 'twitch');
+  assert.equal(overDetail(scored('finished', { winner: 'twitch', score: { twitch: 2, youtube: 1 }, result: last })), 'Twitch chat 2 – 1 YouTube chat');
+  assert.equal(overDetail(scored('finished', { score: { twitch: 1, youtube: 1 }, result: last })), 'Level at 1 – 1 after the last round');
+  assert.equal(overDetail(scored('finished', { target: 1, winner: 'twitch', result: last })), 'Rock crushes scissors');
+  assert.equal(overDetail(scored('finished', { target: 1, result: result('rock', 'rock', 'draw') })), 'Still a draw after the replays');
+});
+
+test('the house is named for a round it picked, and not as the winner of a match of several rounds', () => {
+  const house = thrown({ twitch: 'rock', streamer: 'paper' }, 'streamer', true);
+  assert.equal(sideNames(scored('reveal', { sides: AGAINST, result: house })).streamer, 'The house');
+  assert.equal(sideNames(scored('finished', { sides: AGAINST, result: house })).streamer, 'The streamer');
 });
