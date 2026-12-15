@@ -1,8 +1,9 @@
 // One script for the two pages shown on stream. The dashboard is React, in ../web. Names and chat text come from strangers, so
 // everything is written with textContent and never parsed as markup.
+import { openStream } from '/ui/stream.js';
+
 const view = document.body.dataset.view;
 const $ = (id) => document.getElementById(id);
-const RECONNECT_MS = 2000;
 const OVERLAY_CHIP_LIMIT = 8;
 const PLATFORM_TAGS = { twitch: 'TW', youtube: 'YT', sim: 'SIM' };
 
@@ -107,30 +108,20 @@ function renderOverlay(state) {
 const render = { full: renderFull, overlay: renderOverlay }[view];
 let shownGame = null;
 
-function connect() {
-  const source = new EventSource('/events');
-  source.onmessage = (message) => {
-    const state = JSON.parse(message.data);
-    // The Game setting changed. /full and /overlay are answered with the selected game's page, so load it.
-    // Only on a change: if the other game's pages are not built, this page is served again and stays blank.
-    if (shownGame && state.game !== shownGame) return location.reload();
-    shownGame = state.game;
-    // The Game setting picked another game: these pages show nothing of it.
-    const otherGame = state.game !== 'trapdoors';
-    document.body.hidden = otherGame;
-    if (otherGame) return;
-    latest = state;
-    latestAt = performance.now();
-    render(state);
-    renderTimer();
-  };
-  source.onerror = () => {
-    // EventSource retries by itself unless the browser gave up on it.
-    if (source.readyState !== EventSource.CLOSED) return;
-    source.close();
-    setTimeout(connect, RECONNECT_MS);
-  };
+function show(state) {
+  // The Game setting changed. /full and /overlay are answered with the selected game's page, so load it.
+  // Only on a change: if the other game's pages are not built, this page is served again and stays blank.
+  if (shownGame && state.game !== shownGame) return location.reload();
+  shownGame = state.game;
+  // The Game setting picked another game: these pages show nothing of it.
+  const otherGame = state.game !== 'trapdoors';
+  document.body.hidden = otherGame;
+  if (otherGame) return;
+  latest = state;
+  latestAt = performance.now();
+  render(state);
+  renderTimer();
 }
 
 setInterval(renderTimer, TIMER_MS);
-connect();
+openStream({ onState: show });

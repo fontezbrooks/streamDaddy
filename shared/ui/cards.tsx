@@ -15,7 +15,8 @@ interface SettingsCardProps {
   title: string;
   /** The saved settings. The fields are filled again when these change, and only then. */
   settings: { auto: boolean };
-  autoLabel: string;
+  /** Left out when the switch for auto is somewhere else on the page. */
+  autoLabel?: string;
   /** The other settings: every field is a whole number, named as the server names it. */
   children: ReactNode;
   hint: ReactNode;
@@ -30,7 +31,7 @@ export function SettingsCard({ title, settings, autoLabel, children, hint }: Set
     event.preventDefault();
     setIsSaved(false);
     const { auto, ...numbers } = Object.fromEntries(new FormData(event.currentTarget));
-    const { error: refused } = await act('settings', { ...Object.fromEntries(Object.entries(numbers).map(([name, value]) => [name, Number(value)])), auto: auto === 'on' });
+    const { error: refused } = await act('settings', { ...Object.fromEntries(Object.entries(numbers).map(([name, value]) => [name, Number(value)])), ...(autoLabel && { auto: auto === 'on' }) });
     // A refused value stays in the form so it can be corrected; the server kept the old settings.
     if (!refused) setIsSaved(true);
   };
@@ -39,7 +40,7 @@ export function SettingsCard({ title, settings, autoLabel, children, hint }: Set
       <form onSubmit={(event) => void save(event)} onChange={() => setIsSaved(false)}>
         <div key={saved} className="ui-row">{children}</div>
         <Row>
-          <Check key={saved} name="auto" label={autoLabel} defaultChecked={settings.auto} />
+          {autoLabel && <Check key={saved} name="auto" label={autoLabel} defaultChecked={settings.auto} />}
           <Button type="submit">Save settings</Button>
           <span role="status" className="ui-hint">{isSaved ? 'Saved.' : ''}</span>
         </Row>
