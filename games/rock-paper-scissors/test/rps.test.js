@@ -570,3 +570,161 @@ test('Rematch decides the kind of match again', () => {
   game.openJoining(over + 1);
   assert.deepEqual(game.state.sides, ['twitch', 'youtube']);
 });
+
+// --- votes delivered late: counted by the time they were sent ---
+
+test('a vote counts by the time it was sent, not the time it was delivered', () => {
+  const { game, at } = inVote();
+  const lockEnds = at + VOTE_MS + GRACE_MS;
+  game.handleChat(chat('tess', '!rock', 'twitch'), at + 1000);
+  game.tick(at + VOTE_MS);
+  // YouTube chat is read every few seconds. This read comes after the lock ended, with one vote typed in time and one typed too late.
+  game.handleChat({ ...chat('yuri', '!paper', 'youtube'), sentAt: lockEnds - 1 }, lockEnds + 900);
+  game.handleChat({ ...chat('yana', '!scissors', 'youtube'), sentAt: lockEnds + 1 }, lockEnds + 900);
+  assert.deepEqual(game.state.voters, { twitch: 1, youtube: 1 });
+  // A chat that is pushed, like Twitch's, has no send time: the time it arrived is the time it was sent.
+  assert.equal(game.handleChat(chat('tom', '!paper', 'twitch'), lockEnds + 900), false, 'too late');
+  assert.equal(game.handleChat(chat('tia', '!rock', 'twitch'), lockEnds), true, 'the last moment of the lock still counts');
+  game.tick(lockEnds + 1000);
+  assert.deepEqual(game.state.result.split, { twitch: { rock: 2, paper: 0, scissors: 0 }, youtube: { rock: 0, paper: 1, scissors: 0 } });
+});
+
+// --- a chat disconnects during a vote ---
+
+test('a chat that dropped with votes in: the votes stand and the round is played', () => {
+  const { game, at } = inVote();
+  game.handleChat(chat('tess', '!rock', 'twitch'), at + 1000);
+  game.handleChat(chat('yuri', '!scissors', 'youtube'), at + 1000);
+  game.tick(at + VOTE_MS);
+  game.tick(at + VOTE_MS + GRACE_MS, ['youtube']);
+  assert.equal(game.state.phase, 'reveal');
+  assert.equal(game.state.result.outcome, 'twitch');
+});
+
+test('a chat that dropped with no votes in: the round is replayed once, with nothing revealed', () => {
+  const { game, at } = inVote();
+  game.handleChat(chat('tess', '!rock', 'twitch'), at + 1000);
+  game.tick(at + VOTE_MS);
+  const replayAt = at + VOTE_MS + GRACE_MS;
+  game.tick(replayAt, ['youtube']);
+  assert.equal(game.state.phase, 'vote', 'not a walkover for Twitch chat');
+  assert.equal(game.state.result, null);
+  assert.equal(game.state.endsAt, replayAt + VOTE_MS, 'the full vote time');
+  assert.equal(game.state.replay, 0, 'it is not a draw replay');
+  assert.deepEqual(game.state.voters, { twitch: 0, youtube: 0 });
+  assert.equal(game.state.notice, 'YouTube chat is disconnected and had no votes in. The round is played again.');
+  assert.doesNotMatch(JSON.stringify(game.state), HAND_WORDS);
+});
+
+test('the replayed round: the chat is back and votes, so it is played and the notice goes', () => {
+  const { game, at } = inVote();
+  game.tick(at + VOTE_MS);
+  const replayAt = at + VOTE_MS + GRACE_MS;
+  game.tick(replayAt, ['youtube']);
+  game.handleChat(chat('tess', '!rock', 'twitch'), replayAt + 1000);
+  game.handleChat(chat('yuri', '!paper', 'youtube'), replayAt + 1000);
+  toReveal(game, replayAt);
+  assert.equal(game.state.phase, 'reveal');
+  assert.equal(game.state.result.outcome, 'youtube');
+  assert.equal(game.state.notice, null);
+});
+
+test('the replayed round: the chat is back but silent, so the usual rule gives the other side the point', () => {
+  const { game, at } = inVote();
+  game.tick(at + VOTE_MS);
+  const replayAt = at + VOTE_MS + GRACE_MS;
+  game.tick(replayAt, ['youtube']);
+  game.handleChat(chat('tess', '!rock', 'twitch'), replayAt + 1000);
+  game.tick(replayAt + VOTE_MS);
+  game.tick(replayAt + VOTE_MS + GRACE_MS, []);
+  assert.equal(game.state.result.outcome, 'twitch');
+});
+
+test('the replayed round: the chat is still down, so the match ends with a notice, no winner and auto off', () => {
+  const { game, at } = inVote({ auto: true });
+  game.tick(at + VOTE_MS);
+  const replayAt = at + VOTE_MS + GRACE_MS;
+  game.tick(replayAt, ['youtube']);
+  game.handleChat(chat('tess', '!rock', 'twitch'), replayAt + 1000);
+  game.tick(replayAt + VOTE_MS);
+  game.tick(replayAt + VOTE_MS + GRACE_MS, ['youtube']);
+  assert.equal(game.state.phase, 'idle');
+  assert.equal(game.state.winner, null);
+  assert.equal(game.state.result, null, 'Twitch chat\'s hand is never shown');
+  assert.equal(game.state.settings.auto, false);
+  assert.equal(game.state.notice, 'The match ended with no winner, because YouTube chat is still disconnected.');
+});
+
+test('"replayed once" is counted per round: a later round whose chat drops is replayed too', () => {
+  const { game, at } = inVote();
+  game.tick(at + VOTE_MS);
+  let now = at + VOTE_MS + GRACE_MS;
+  game.tick(now, ['youtube']);
+  // The replay is a draw, so the match goes on with a draw replay. Then the chat drops again.
+  game.handleChat(chat('tess', '!rock', 'twitch'), now + 1000);
+  game.handleChat(chat('yuri', '!rock', 'youtube'), now + 1000);
+  now = toReveal(game, now);
+  game.tick(now + REVEAL_MS);
+  assert.equal(game.state.replay, 1);
+  now += REVEAL_MS;
+  game.tick(now + REPLAY_VOTE_MS);
+  now += REPLAY_VOTE_MS + GRACE_MS;
+  game.tick(now, ['youtube']);
+  assert.equal(game.state.phase, 'vote', 'replayed, not ended');
+  assert.equal(game.state.replay, 1, 'still the first draw replay');
+});
+
+test('a chat that is not in the match cannot stop it by being down, and both chats down ends it', () => {
+  const lone = createRps({ seed: 1 });
+  lone.openJoining(T0, 'twitch');
+  lone.handleChat(chat('tess', '!join', 'twitch'), T0);
+  lone.tick(T0 + JOIN_MS);
+  lone.handleChat(chat('tess', '!rock', 'twitch'), T0 + JOIN_MS + 1000);
+  lone.pick('paper');
+  lone.tick(T0 + JOIN_MS + VOTE_MS);
+  lone.tick(T0 + JOIN_MS + VOTE_MS + GRACE_MS, ['youtube']);
+  assert.equal(lone.state.result.outcome, STREAMER);
+
+  const { game, at } = inVote();
+  game.tick(at + VOTE_MS);
+  const replayAt = at + VOTE_MS + GRACE_MS;
+  game.tick(replayAt, ['twitch', 'youtube']);
+  assert.equal(game.state.notice, 'Twitch chat and YouTube chat are disconnected and had no votes in. The round is played again.');
+  game.tick(replayAt + VOTE_MS);
+  game.tick(replayAt + VOTE_MS + GRACE_MS, ['twitch', 'youtube']);
+  assert.equal(game.state.notice, 'The match ended with no winner, because Twitch chat and YouTube chat are still disconnected.');
+});
+
+test('against the streamer: the one chat dropped with no votes, so the round is replayed and a pick does not take the point', () => {
+  const game = createRps({ seed: 1 });
+  game.openJoining(T0, 'youtube');
+  game.handleChat(chat('yuri', '!join', 'youtube'), T0);
+  game.tick(T0 + JOIN_MS);
+  game.pick('rock');
+  game.tick(T0 + JOIN_MS + VOTE_MS);
+  const replayAt = T0 + JOIN_MS + VOTE_MS + GRACE_MS;
+  game.tick(replayAt, ['youtube']);
+  assert.equal(game.state.phase, 'vote');
+  assert.equal(game.picked(), false, 'the replay starts with no pick');
+  game.pick('rock');
+  game.tick(replayAt + VOTE_MS);
+  game.tick(replayAt + VOTE_MS + GRACE_MS, ['youtube']);
+  assert.equal(game.state.phase, 'idle');
+  assert.match(game.state.notice, /YouTube chat is still disconnected/);
+});
+
+test('the streamer\'s pick has the same end as the votes: none after the lock is over, while the last read is waited for', () => {
+  const game = createRps({ seed: 1 });
+  game.openJoining(T0, 'youtube');
+  game.handleChat(chat('yuri', '!join', 'youtube'), T0);
+  game.tick(T0 + JOIN_MS);
+  game.tick(T0 + JOIN_MS + VOTE_MS);
+  const lockEnds = T0 + JOIN_MS + VOTE_MS + GRACE_MS;
+  assert.equal(game.pick('rock', lockEnds).ok, true, 'the last moment of the lock');
+  const late = game.pick('paper', lockEnds + 1);
+  assert.equal(late.ok, false);
+  assert.match(late.error, /lock is over/);
+  game.handleChat({ ...chat('yuri', '!scissors', 'youtube'), sentAt: lockEnds - 1 }, lockEnds + 900);
+  game.tick(lockEnds + 1000);
+  assert.deepEqual(game.state.result.hands, { streamer: 'rock', youtube: 'scissors' });
+});
