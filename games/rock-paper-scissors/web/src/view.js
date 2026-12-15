@@ -42,14 +42,14 @@ export function verdict({ hands, outcome }, names) {
 }
 
 /**
- * The fist pump of the lock: PUMPS beats that fill the grace time. It is worked out from the stage, the
- * server clock and a setting, never from a vote, so it is the same whatever was voted.
- * @param {{phase: string, endsAt: number | null, settings: {graceSeconds: number}}} match
+ * The fist pump of the lock: PUMPS beats that fill the lock. It is worked out from the stage, the server
+ * clock and the grace time the round started with, never from a vote, so it is the same whatever was voted.
+ * @param {{phase: string, endsAt: number | null, graceMs: number}} match
  * @param {number} now the server's time
  * @returns {{beatMs: number, delayMs: number} | null} delayMs is zero or less: how far into the pump a page starts
  */
 export function pump(match, now) {
-  const lockMs = match.settings.graceSeconds * 1000;
+  const lockMs = match.graceMs;
   if (match.phase !== 'lock' || match.endsAt === null || lockMs === 0) return null;
   return { beatMs: lockMs / PUMPS, delayMs: Math.min(0, match.endsAt - lockMs - now) };
 }

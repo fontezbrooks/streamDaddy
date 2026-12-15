@@ -28,6 +28,8 @@ export interface Match {
   newest: PerSide<string[]>;
   voters: PerSide<number>;
   replay: number;
+  /** How long this round's lock lasts: the grace time when its vote opened. */
+  graceMs: number;
   result: Result | null;
   winner: Side | null;
   endsAt: number | null;
@@ -42,7 +44,7 @@ export const SIDES: Side[] = ['twitch', 'youtube'];
 export const HANDS: Hand[] = ['rock', 'paper', 'scissors'];
 export const SIDE_NAMES: PerSide<string> = { twitch: 'Twitch chat', youtube: 'YouTube chat' };
 const CLOCK_MS = 250;
-const RELOAD_MS = 2000;
+const RECONNECT_MS = 2000;
 
 interface Live {
   state: ServerState | null;
@@ -60,25 +62,34 @@ export function useLive(): Live {
   const bootId = useRef<string | null>(null);
 
   useEffect(() => {
-    const source = new EventSource('/events');
-    source.onmessage = (message: MessageEvent<string>) => {
-      const next = JSON.parse(message.data) as ServerState;
-      // A restarted server has a new control token and perhaps new pages, so the page must reload.
-      if (bootId.current && next.bootId !== bootId.current) return location.reload();
-      bootId.current = next.bootId;
-      receivedAt.current = performance.now();
-      setIsLive(true);
-      setState(next);
+    let source: EventSource;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const connect = () => {
+      source = new EventSource('/events');
+      source.onmessage = (message: MessageEvent<string>) => {
+        const next = JSON.parse(message.data) as ServerState;
+        // A restarted server has a new control token and perhaps new pages, so the page must reload.
+        if (bootId.current && next.bootId !== bootId.current) return location.reload();
+        bootId.current = next.bootId;
+        receivedAt.current = performance.now();
+        setIsLive(true);
+        setState(next);
+      };
+      source.onerror = () => {
+        setIsLive(false);
+        // EventSource retries by itself unless the browser gave up on it. Then connect again, as Trapdoors'
+        // pages do. Not a reload: with the server down, a reload would leave an error page in OBS.
+        if (source.readyState !== EventSource.CLOSED) return;
+        source.close();
+        retry = setTimeout(connect, RECONNECT_MS);
+      };
     };
-    source.onerror = () => {
-      setIsLive(false);
-      // EventSource retries by itself unless the browser gave up on it.
-      if (source.readyState === EventSource.CLOSED) setTimeout(() => location.reload(), RELOAD_MS);
-    };
+    connect();
     // A wrong clock on this computer does not matter: only the time since the last message is measured here.
     const beat = setInterval(() => setBeat((count) => count + 1), CLOCK_MS);
     return () => {
       source.close();
+      clearTimeout(retry);
       clearInterval(beat);
     };
   }, []);

@@ -249,7 +249,7 @@ While building step 3:
 - **Show the split asks once a second while it is on,** and not at all before the click or after it is hidden. It lives in the page's memory only.
 - **The test for the rule now also plays the round a third time,** asking for the split in every stage, and compares the whole public event stream with the first run. In every run and every stage it asks without the token and must be refused.
 - **The pages cannot leak what they are not sent,** and they also do not look: before the reveal the page draws the fist without reading any result, so a server bug that sent one early would still show two fists.
-- **The pump fills the lock:** three beats over the grace time, the same for both fists, timed from the server clock, so a page that loads midway joins in step. With a grace time of 0 there is no lock to see and no pump.
+- **The pump fills the lock:** three beats over the grace time, the same for both fists, timed from the server clock, so a page that loads midway joins in step. The public state carries the grace time the round started with (`graceMs`), because a grace setting changed during a vote only counts from the next round. It is a setting, not a vote. With a grace time of 0 there is no lock to see and no pump.
 - **The lock says "Locking in…" and "Last votes are still counted"** in place of the clock.
 - **The hands** are drawn from rounded bars, one set of three, with a white edge so they read on any background. The right side is the left drawing mirrored. At match over the winning hand is drawn in white on the winner's colour.
 - **The full view has the dark background Trapdoors' full view has; the overlay is transparent** with one dark panel, like Trapdoors' overlay.

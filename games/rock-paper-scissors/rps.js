@@ -36,7 +36,7 @@ export const checkSettings = settingsChecker(SETTING_ERRORS);
 
 const perSide = (value) => Object.fromEntries(SIDES.map((side) => [side, value(side)]));
 const CLEARED = Object.freeze({
-  joined: perSide(() => 0), newest: perSide(() => []), voters: perSide(() => 0), replay: 0, result: null, winner: null, endsAt: null,
+  joined: perSide(() => 0), newest: perSide(() => []), voters: perSide(() => 0), replay: 0, graceMs: 0, result: null, winner: null, endsAt: null,
 });
 
 /**
@@ -86,7 +86,6 @@ export function createRps({ seed, ...overrides } = {}) {
   let members = new Set();
   /** @type {Map<string, {side: string, hand: string}>} this round's votes, one per person */
   let votes = new Map();
-  let graceMs = 0;
   let emptyCountdowns = 0;
   let voidRounds = 0;
   const listeners = new Set();
@@ -114,9 +113,9 @@ export function createRps({ seed, ...overrides } = {}) {
 
   const startVote = (now, voteMs, replay) => {
     votes = new Map();
-    graceMs = state.settings.graceSeconds * 1000;
     emptyCountdowns = 0;
-    update({ phase: 'vote', voters: CLEARED.voters, result: null, replay, endsAt: now + voteMs });
+    // graceMs is how long this round's lock will last: the setting as it is now. The pages time the fist pump by it.
+    update({ phase: 'vote', voters: CLEARED.voters, result: null, replay, graceMs: state.settings.graceSeconds * 1000, endsAt: now + voteMs });
     return OK;
   };
 
@@ -237,7 +236,7 @@ export function createRps({ seed, ...overrides } = {}) {
         return void close(`Joining closed and auto is off, because ${MAX_EMPTY_COUNTDOWNS} countdowns in a row ended without a player on each side.`);
       }
       // The on-screen clock is over. Viewers see it late, so votes still count for the grace time.
-      if (state.phase === 'vote') return update({ phase: 'lock', endsAt: state.endsAt + graceMs });
+      if (state.phase === 'vote') return update({ phase: 'lock', endsAt: state.endsAt + state.graceMs });
       if (state.phase === 'lock') return update({ phase: 'reveal', result: decide(votes.values(), rng), endsAt: now + REVEAL_MS });
       if (state.phase === 'reveal') return void afterReveal(now);
       if (state.phase === 'finished') open(now);

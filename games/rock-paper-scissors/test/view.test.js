@@ -5,7 +5,7 @@ import { clock, shownHand, verdict, pump, PUMPS } from '../web/src/view.js';
 
 const SIDE_NAMES = { twitch: 'Twitch chat', youtube: 'YouTube chat' };
 const result = (twitch, youtube, outcome) => ({ hands: { twitch, youtube }, tied: { twitch: false, youtube: false }, outcome });
-const match = (phase, extra = {}) => ({ phase, result: null, endsAt: null, settings: { graceSeconds: 8 }, ...extra });
+const match = (phase, extra = {}) => ({ phase, result: null, endsAt: null, graceMs: 8000, settings: { graceSeconds: 8 }, ...extra });
 
 test('the clock rounds up and never goes below zero', () => {
   assert.equal(clock(19_001), '0:20');
@@ -47,5 +47,11 @@ test('the fists pump three times over the lock, timed from the server clock', ()
 
 test('there is no pump outside the lock or with no grace time', () => {
   assert.equal(pump(match('vote', { endsAt: 108_000 }), 100_000), null);
-  assert.equal(pump(match('lock', { endsAt: 108_000, settings: { graceSeconds: 0 } }), 108_000), null);
+  assert.equal(pump(match('lock', { endsAt: 108_000, graceMs: 0 }), 108_000), null);
+});
+
+test('the pump uses the grace time this round started with, not a setting changed since', () => {
+  // The streamer saved 1 second during the vote. That is for the next round: this lock still lasts 8.
+  const lock = match('lock', { endsAt: 108_000, settings: { graceSeconds: 1 } });
+  assert.deepEqual(pump(lock, 102_000), { beatMs: 8000 / 3, delayMs: -2000 });
 });

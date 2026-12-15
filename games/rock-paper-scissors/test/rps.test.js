@@ -369,3 +369,13 @@ test('the split is empty again when a new round opens', () => {
   assert.equal(game.state.phase, 'vote');
   assert.deepEqual(game.split().twitch, { rock: 0, paper: 0, scissors: 0 });
 });
+
+test('the state says how long this round\'s lock is, and a setting changed mid-vote does not change it', () => {
+  const { game, at } = inVote();
+  assert.equal(game.state.graceMs, GRACE_MS);
+  game.setSettings({ graceSeconds: 1 }, at + 1000);
+  game.tick(at + VOTE_MS);
+  assert.equal(game.state.phase, 'lock');
+  assert.equal(game.state.graceMs, GRACE_MS);
+  assert.equal(game.state.endsAt, at + VOTE_MS + GRACE_MS);
+});
