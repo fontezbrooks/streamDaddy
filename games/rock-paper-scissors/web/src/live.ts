@@ -43,8 +43,13 @@ export interface Match {
   winner: Side | null;
   endsAt: number | null;
   settings: Settings;
+  /** Why the match closed. During a vote: why the round is being played again (a chat dropped with no votes in). */
   notice: string | null;
   chats: { platform: string; status: string; detail?: string }[];
+  /** What a match costs of YouTube's daily quota, by the server's count. Null when YouTube is not set up. */
+  youtubeNote: string | null;
+  /** Set when the next match could use up what is left of the quota. */
+  youtubeWarning: string | null;
 }
 
 /** What the server sends to every page. `now` is the server's clock; `bootId` changes when it restarts. */
