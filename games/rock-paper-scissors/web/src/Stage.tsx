@@ -101,6 +101,8 @@ export function Stage({ match, now, view }: Props) {
             <div className="rps-centre">
               {phase === 'vote' && <p className="rps-clock">{left}</p>}
               {phase === 'vote' && replay > 0 && <p className="rps-detail">Draw. Replay {replay} of {MAX_REPLAYS}</p>}
+              {/* The dashboard has the whole notice. Viewers only need to know why the round started again. */}
+              {phase === 'vote' && match.notice && <p className="rps-detail">Replay: a chat dropped</p>}
               {phase === 'lock' && <p className="rps-headline">Locking in…</p>}
               {said && <h1 className="rps-headline">{said.headline}</h1>}
               {said && <p className="rps-detail">{said.detail}</p>}

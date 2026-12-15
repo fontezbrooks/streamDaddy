@@ -5,10 +5,10 @@ import { readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createGame, checkSettings, MIN_ROUND_MS, WINNER_PAUSE_MS } from '../games/trapdoors/game.js';
-import { createRps, checkSettings as checkRpsSettings, SIDES } from '../games/rock-paper-scissors/rps.js';
+import { createRps, checkSettings as checkRpsSettings, SIDES, MAX_REPLAYS, REPLAY_VOTE_MS } from '../games/rock-paper-scissors/rps.js';
 import { createSimulator } from './adapters/simulator.js';
 import { createTwitchAdapter } from './adapters/twitch.js';
-import { createYouTubeAdapter, quotaHours } from './adapters/youtube.js';
+import { createYouTubeAdapter, quotaHours, unitsFor, UNITS_PER_READ, DAILY_QUOTA_UNITS } from './adapters/youtube.js';
 import { createTwitchAuth, moveSavedSignIn, userSettingsDir } from './twitch-auth.js';
 
 const HOST = '127.0.0.1';
@@ -43,6 +43,12 @@ const DEFAULT_TWITCH_CLIENT_ID = 'tawqcj6dm4wonweuwfco7fcj7bswqw';
 export const OLD_TWITCH_TOKEN_FILE = fileURLToPath(new URL('.twitch-tokens.json', REPO_ROOT));
 const TWITCH_TOKEN_NAME = 'twitch-tokens.json';
 export const SETTINGS_FILE = fileURLToPath(new URL('.streamdaddy-settings.json', REPO_ROOT));
+/** This app's count of the YouTube quota units it has used today. Git-ignored, like the settings. */
+export const YOUTUBE_QUOTA_FILE = fileURLToPath(new URL('.streamdaddy-youtube-quota.json', REPO_ROOT));
+// Chat counts while a game is in one of these stages. Reading YouTube chat costs quota, so it is read only then.
+const LISTEN_PHASES = ['joining', 'vote', 'lock'];
+// How long the reveal waits for the read of chat after the lock. A read that takes longer is given up on.
+const LAST_READ_MS = 10_000;
 const TWITCH_NOT_SET_UP = 'Twitch sign-in is not set up. Add TWITCH_CLIENT_ID to the .env file and restart.';
 const NOT_SAVED = 'Changed, but it could not be saved on this computer, so it will be forgotten at the next restart.';
 // A stream longer than this is unusual; warn when YouTube's free quota would run out sooner.
@@ -128,14 +134,40 @@ function youtubeWarning(settings, chats) {
 }
 
 /**
+ * Rock paper scissors reads YouTube chat from the join to the end of the lock, and once more after it.
+ * What a match costs is arithmetic from the settings and the wait between reads YouTube last asked for.
+ * What is left is this app's own count: YouTube does not say, and another app with the same key is not counted.
+ * @param {import('../games/rock-paper-scissors/rps.js').Settings} settings
+ * @param {{used: number, pollMs: number} | undefined} quota undefined when YouTube is not set up
+ * @returns {{youtubeNote: string | null, youtubeWarning: string | null}}
+ */
+function rpsQuota(settings, quota) {
+  if (!quota) return { youtubeNote: null, youtubeWarning: null };
+  const round = (voteSeconds) => unitsFor(voteSeconds + settings.graceSeconds, quota.pollMs) + UNITS_PER_READ;
+  const usual = unitsFor(settings.joinSeconds, quota.pollMs) + round(settings.voteSeconds);
+  const most = usual + MAX_REPLAYS * round(REPLAY_VOTE_MS / 1000);
+  const left = Math.max(0, DAILY_QUOTA_UNITS - quota.used);
+  const matches = Math.floor(left / usual);
+  const count = (number) => number.toLocaleString('en-US');
+  return {
+    youtubeNote: `YouTube chat: this app has used about ${count(quota.used)} of YouTube's ${count(DAILY_QUOTA_UNITS)} free units today. `
+      + `A match of one round uses about ${count(usual)}, or ${count(most)} with two draw replays. That is enough for about ${count(matches)} more ${matches === 1 ? 'match' : 'matches'} today.`,
+    youtubeWarning: left >= most ? null
+      : `YouTube's free daily allowance is nearly used up: about ${count(left)} units are left by this app's count, and a match can use ${count(most)}. `
+        + 'If it runs out during a match, YouTube chat drops out. It resets at midnight Pacific time.',
+  };
+}
+
+/**
  * Build the whole app: game, chat adapters, HTTP server. Nothing listens until listen().
  * @param {{token?: string, seed?: number, settings?: Partial<import('../games/trapdoors/game.js').Settings>, settingsFile?: string, adapters?: import('./adapters/simulator.js').ChatAdapter[],
  *   twitch?: {auth: ReturnType<typeof createTwitchAuth>, adapter?: import('./adapters/simulator.js').ChatAdapter}}} [options]
  *   settings are Trapdoors' starting values; settingsFile, when given, is where the dashboard's changes are kept.
  *   twitch.auth is the Connect Twitch sign-in; twitch.adapter is the chat adapter it switches on and off.
  *   rpsDir is the folder of rock paper scissors' built pages (tests).
+ *   lastReadMs is how long the reveal waits for the read of chat after the lock (tests).
  */
-export function createApp({ token = randomBytes(24).toString('hex'), seed, settings, settingsFile, adapters = [], twitch, rpsDir = RPS_DIR } = {}) {
+export function createApp({ token = randomBytes(24).toString('hex'), seed, settings, settingsFile, adapters = [], twitch, rpsDir = RPS_DIR, lastReadMs = LAST_READ_MS } = {}) {
   const rpsFiles = rpsDir instanceof URL ? rpsDir : pathToFileURL(`${rpsDir}/`);
   const saved = savedSettings(settingsFile);
   const games = { trapdoors: createGame({ seed, ...settings, ...saved.trapdoors }), rps: createRps({ seed, ...saved.rps }) };
@@ -151,7 +183,13 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
     { platform: 'youtube', status: 'off', detail: 'not configured' },
   ];
   let port = 0;
+  /** Which adapters have been told to listen. */
+  const listening = new Map();
+  /** The chats that were connected at some time in the rock paper scissors match that is on. */
+  let inMatch = new Set();
   let wasJoining = false;
+  /** The lock that is waiting for its read of chat, by its end time. */
+  let lastReadFor = null;
   let ticker;
   let twitchRunning = false;
   let keptSettings = { trapdoors: games.trapdoors.state.settings, rps: games.rps.state.settings };
@@ -160,10 +198,12 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
   // This goes to every page, with no token. A game's state must hold nothing a viewer may not see:
   // for rock paper scissors, nothing about the votes before the reveal.
   // `now` lets a page count down without trusting its own clock.
+  // The quota figures hold no key and nothing about a vote: they come from the settings and a count of reads.
+  const youtubeQuota = () => (active === 'trapdoors'
+    ? { youtubeNote: null, youtubeWarning: youtubeWarning(games.trapdoors.state.settings, chats) }
+    : rpsQuota(games.rps.state.settings, allAdapters.find((adapter) => adapter.platform === 'youtube')?.quota?.()));
   const snapshot = () => JSON.stringify({
-    game: active, ...games[active].state, chats, twitch: twitch?.auth.state,
-    // Rock paper scissors does not read YouTube chat during a vote yet, so it has no quota figures to warn with.
-    youtubeWarning: active === 'trapdoors' ? youtubeWarning(games.trapdoors.state.settings, chats) : null, bootId, now: Date.now(),
+    game: active, ...games[active].state, chats, twitch: twitch?.auth.state, ...youtubeQuota(), bootId, now: Date.now(),
   });
   const broadcast = () => {
     const frame = `data: ${snapshot()}\n\n`;
@@ -183,17 +223,51 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
       save();
     }
     if (name !== active) return;
+    // A match that opens starts with the chats connected now. The disconnect rule is about these.
     const joining = state.phase === 'joining';
-    if (joining !== wasJoining) {
-      wasJoining = joining;
-      for (const adapter of allAdapters) Promise.resolve(adapter.setListening?.(joining)).catch(() => {});
+    if (joining && !wasJoining) inMatch = new Set(connectedChats());
+    wasJoining = joining;
+    const open = LISTEN_PHASES.includes(state.phase);
+    for (const adapter of allAdapters) {
+      // In rock paper scissors a chat that is not in the match is not read.
+      const wanted = open && (!state.sides || adapter.platform === 'sim' || state.sides.includes(adapter.platform));
+      if (wanted === (listening.get(adapter) ?? false)) continue;
+      listening.set(adapter, wanted);
+      Promise.resolve(adapter.setListening?.(wanted)).catch(() => {});
     }
     broadcast();
   });
 
+  const connectedChats = () => SIDES.filter((side) => chats.some((chat) => chat.platform === side && chat.status === 'connected'));
+  /** The chats that were connected in this match and are not now. */
+  const droppedChats = () => [...inMatch].filter((side) => !connectedChats().includes(side));
+
   const setChatStatus = (platform, status) => {
     chats = chats.map((chat) => (chat.platform === platform ? { platform, ...status } : chat));
+    if (status.status === 'connected' && SIDES.includes(platform)) inMatch.add(platform);
     broadcast();
+  };
+
+  // The clock. One thing does not happen on time: when a rock paper scissors lock ends, a chat that is read
+  // every few seconds is read once more first, so votes typed in time and delivered late are in before the
+  // reveal. The rules count each vote by the time it was sent. Nothing is waited for when no such chat is in
+  // the match, or when it is down.
+  const tick = () => {
+    const now = Date.now();
+    const game = games[active];
+    const { phase, endsAt, sides } = game.state;
+    if (active !== 'rps' || phase !== 'lock' || now < endsAt) return game.tick(now);
+    if (lastReadFor === endsAt) return;
+    const dropped = droppedChats();
+    const late = allAdapters.filter((adapter) => adapter.flush && sides.includes(adapter.platform) && !dropped.includes(adapter.platform));
+    const reveal = () => {
+      // The match may have been ended, or another game chosen, while this waited.
+      if (active === 'rps' && games.rps.state.phase === 'lock' && games.rps.state.endsAt === endsAt) games.rps.tick(Date.now(), droppedChats());
+    };
+    if (!late.length) return reveal();
+    lastReadFor = endsAt;
+    const giveUp = new Promise((resolve) => { setTimeout(resolve, lastReadMs).unref(); });
+    Promise.race([Promise.all(late.map((adapter) => adapter.flush())), giveUp]).then(reveal, reveal);
   };
 
   const startAdapter = (adapter) => {
@@ -217,7 +291,7 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
   // The kind of rock paper scissors match, decided when it opens and fixed until it is over: with only one
   // chat connected, that chat plays the streamer. Returns the one chat, or undefined for the two chats.
   const loneChat = (versus) => {
-    const connected = SIDES.filter((side) => chats.some((chat) => chat.platform === side && chat.status === 'connected'));
+    const connected = connectedChats();
     if (versus === 'chats' || (versus === 'auto' && connected.length !== 1)) return undefined;
     return connected.length === 1 ? connected[0] : SIDES[0];
   };
@@ -260,7 +334,7 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
     split: () => (active === 'rps' ? { ok: true, data: games.rps.split() } : { ok: false, error: NOT_RPS }),
     // The streamer's pick against a chat. It is private like a vote: the answer does not say which hand, and the
     // pages are sent nothing, not even that there was a pick. The dashboard asks `picked` to say "picked".
-    pick: ({ hand }) => (active === 'rps' ? games.rps.pick(hand) : { ok: false, error: NOT_RPS }),
+    pick: ({ hand }) => (active === 'rps' ? games.rps.pick(hand, Date.now()) : { ok: false, error: NOT_RPS }),
     picked: () => (active === 'rps' ? { ok: true, data: { picked: games.rps.picked() } } : { ok: false, error: NOT_RPS }),
     'sim-say': ({ name, text, side }) => {
       if (!sideOk(side)) return { ok: false, error: BAD_SIDE };
@@ -364,7 +438,7 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
       port = server.address().port;
       for (const adapter of allAdapters) startAdapter(adapter);
       await twitch?.auth.load();
-      ticker = setInterval(() => games[active].tick(Date.now()), TICK_MS);
+      ticker = setInterval(tick, TICK_MS);
       ticker.unref();
     },
     close() {
@@ -388,7 +462,9 @@ async function twitchFromEnv(env) {
 
 function adaptersFromEnv(env) {
   const adapters = [];
-  if (env.YOUTUBE_API_KEY && env.YOUTUBE_VIDEO_ID) adapters.push(createYouTubeAdapter({ apiKey: env.YOUTUBE_API_KEY, videoId: env.YOUTUBE_VIDEO_ID }));
+  if (env.YOUTUBE_API_KEY && env.YOUTUBE_VIDEO_ID) {
+    adapters.push(createYouTubeAdapter({ apiKey: env.YOUTUBE_API_KEY, videoId: env.YOUTUBE_VIDEO_ID }, { quotaFile: YOUTUBE_QUOTA_FILE }));
+  }
   return adapters;
 }
 

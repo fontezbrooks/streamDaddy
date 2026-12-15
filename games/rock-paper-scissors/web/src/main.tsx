@@ -79,6 +79,7 @@ function matchLines(match: Match, left: string): string[] {
     }
     case 'vote':
       return [
+        ...(match.notice ? [match.notice] : []),
         `${match.replay ? `Replay ${match.replay} after a draw. ` : ''}Vote: ${left} left. Viewers type !rock, !paper or !scissors.`,
         votesIn,
       ];
@@ -214,6 +215,9 @@ function App() {
   // Fake chatters stand in for the chats of the match that is on, or for either chat when none is.
   const fakeSides: Side[] = phase === 'idle' ? CHATS : chatsOf(state);
   const connected = CHATS.filter((chat) => state.chats.some(({ platform, status }) => platform === chat && status === 'connected'));
+  const chatNames: Names = sideNames({ phase, sides: CHATS, result: null });
+  // A chat that is set up and not connected: the streamer should know before a match, and during one.
+  const troubled = state.chats.filter(({ platform, status }) => platform in chatNames && status === 'error');
   return (
     <main>
       <h1>streamDaddy: rock paper scissors</h1>
@@ -236,10 +240,13 @@ function App() {
         </label>
       </p>
       <p>
-        Connected chats: {connected.length ? connected.map((chat) => sideNames({ phase, sides: [chat], result: null })[chat]).join(', ') : 'none'}.
+        Connected chats: {connected.length ? connected.map((chat) => chatNames[chat]).join(', ') : 'none'}.
         With one chat connected when the match opens, that chat plays against you. With both, or none, the two chats play each other.
         The kind is fixed for the whole match.
       </p>
+      {troubled.map(({ platform, detail }) => <p key={platform} role="status">{chatNames[platform]} is not connected: {detail ?? 'no reason given.'}</p>)}
+      {state.youtubeNote && <p>{state.youtubeNote}</p>}
+      {state.youtubeWarning && <p role="alert"><strong>Warning: {state.youtubeWarning}</strong></p>}
       <p role="alert">{error}</p>
 
       {isAgainstStreamer && <Pick canPick={phase === 'vote' || phase === 'lock'} onError={setError} />}
