@@ -7,7 +7,7 @@ This repo is a home for several games. Each game has its own folder under `games
 | Game | State |
 |---|---|
 | **Trapdoors** | Built. It is the game that runs today, and everything below describes it. |
-| **Rock paper scissors**, Twitch chat against YouTube chat | Specified, not built. It is the next game. |
+| **Rock paper scissors**, Twitch chat against YouTube chat | The rules are built and a match can be played with fake chatters on a bare text dashboard. The overlay, the full view, votes from real YouTube chat and playing with one chat are not built. See [Rock paper scissors](#rock-paper-scissors) and the [spec](docs/specs/rock-paper-scissors.md). |
 
 In Trapdoors the streamer presses **Open round**, viewers type `!join` while a countdown runs, the round starts and plays itself, and one winner is announced.
 
@@ -40,6 +40,28 @@ It prints three addresses:
 To try it with no accounts: open the dashboard, press **Open round**, press **Add fake chatters**, and watch `/full` or `/overlay` in another tab. The round starts when the countdown ends; **Start now** skips the wait.
 
 Run the tests with `npm test`.
+
+### Rock paper scissors
+
+Trapdoors is the game that runs unless you choose the other one. Rock paper scissors' page is built with React, so it needs [bun](https://bun.sh) and two commands first, once, in the top folder of the repo:
+
+```sh
+bun install
+bun run build
+```
+
+Then `npm start` as usual and open `http://127.0.0.1:4747/rps`. To play a match with no accounts:
+
+1. Press **Switch to rock paper scissors**. The choice is saved.
+2. Press **Open match**, then **Add 5 to Twitch chat** and **Add 5 to YouTube chat**. A match needs at least one player on each side.
+3. Wait for the countdown or press **Start now**. During the vote press **Fake votes**: every fake chatter types a hand.
+4. The page shows the stages as text: the vote with how many have voted on each side, the lock, then the reveal with both hands, each side's split and who takes the point. A draw is replayed.
+
+Only the stages and the voter counts are sent to the pages before the reveal. No page, this one included, is told what was voted until then; the spec explains [the rule](docs/specs/rock-paper-scissors.md#votes-are-private-until-the-reveal).
+
+While rock paper scissors is selected, Trapdoors is switched off: its full view and overlay show nothing and its dashboard offers **Switch to Trapdoors**. The game can only be changed while no round or match is on. Without `bun install` and `bun run build`, Trapdoors works as before and `/rps` says what to run.
+
+Rock paper scissors' settings (on its page): join countdown 30 seconds (5 to 600), vote time 20 seconds (10 to 60), grace for stream delay 8 seconds (0 to 30), auto rematch off. They are kept in the same saved settings file as Trapdoors'.
 
 Settings go in a `.env` file (copy `.env.example`) or in real environment variables:
 
@@ -103,7 +125,7 @@ Chat platforms sit behind one small interface (`shared/adapters/`): each adapter
 
 ### Simulator (works now)
 
-Always on. The dashboard's Simulator section adds fake chatters or sends any message as a named chatter.
+Always on. The dashboard's Simulator section adds fake chatters or sends any message as a named chatter. On the rock paper scissors page a fake chatter is put on a side, Twitch chat or YouTube chat, and **Fake votes** makes the newest 100 fake chatters each type a random hand.
 
 ### Twitch
 
@@ -230,8 +252,11 @@ Run, in a real browser, with the simulator:
 - A repeated `!join` from the same chatter was ignored.
 - The server was stopped and started again; the views reconnected and the dashboard's controls worked without a manual reload.
 
+- Rock paper scissors, one match with 5 fake chatters a side and the default times, on its page at `/rps`: joining, a vote, a draw, its replay, a round nobody voted in, and a round Twitch chat won. The public event stream was recorded from start to finish: none of the 27 messages sent during a vote or a lock named a hand or held a result. Then back to Trapdoors on its own dashboard, where a round opened, started and ended as before.
+
 Not run live:
 
+- **Rock paper scissors with real chat.** Only fake chatters have played it. Twitch chat reaches the game during a vote; YouTube chat is still read only while joining is open, so YouTube viewers cannot vote yet.
 - **Twitch.** Fontez connected his own channel with the button and one `!join` registered. Token renewal, the 4-hour and 30-day expiries and every failure message have run against the local fake of Twitch only. No timed or auto round has run with real Twitch chat.
 - **YouTube adapter.** Tested only against messages copied from YouTube's documentation and fake connections. It has never read a real live chat, and the quota figures above are arithmetic, not measurements.
 - **The sign-in move.** Run against made-up files only, on macOS. Not run on Windows or Linux.
@@ -250,6 +275,7 @@ shared/                      what every game uses
   adapters/                  simulator, Twitch, YouTube
   twitch-auth.js             Connect Twitch: sign-in, token renewal, the private token file and where it lives
   rng.js                     seedable random source
+  rules.js                   what every game's rules use: name cleaning, the chat message check, the settings check
   dev/fake-twitch.js         a local stand-in for Twitch, for tests and for trying the button
   test/                      node:test suites for the above
 
@@ -258,6 +284,10 @@ games/
     game.js                  join rules, countdowns, settings and the round engine
     public/                  dashboard, full view, overlay (one script, one stylesheet)
     test/                    node:test suite for the game
+  rock-paper-scissors/
+    rps.js                   the rules: sides, votes, lock, reveal, replays, settings
+    web/                     its React page (Vite, TypeScript); `bun run build` writes web/dist/, git-ignored
+    test/                    node:test suites: the rules, and the proof that votes stay private until the reveal
 ```
 
 `npm test` in the top folder runs every suite in `shared/` and in every game.
@@ -274,7 +304,7 @@ games/
 
 - Trapdoors and the server run on Node and have no dependencies, so `npm start` and `npm test` need no install step. Folders import each other by relative path, not by package name, to keep it that way.
 - The `workspaces` list in `package.json` is the plain kind that bun and npm both read. No monorepo tool is used.
-- New work that needs packages uses bun: add the dependency to that game's `package.json` and run `bun install` in the top folder. Nothing needs that yet, so there is no lock file.
+- New work that needs packages uses bun: add the dependency to that game's `package.json` and run `bun install` in the top folder. Rock paper scissors' page is the first, so there is a `bun.lock`. `bun run build` in the top folder builds the page.
 
 The live updates are server-sent events, which browsers reconnect on their own.
 

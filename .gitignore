@@ -1,4 +1,6 @@
 node_modules/
+# Rock paper scissors' built pages: bun run build makes them.
+dist/
 .env
 # Twitch sign-in saved by the Connect Twitch button. Never commit.
 .twitch-tokens*.json

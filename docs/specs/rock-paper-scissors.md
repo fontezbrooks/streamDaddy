@@ -1,8 +1,8 @@
 # Rock paper scissors: Twitch chat against YouTube chat
 
-A spec, written 14 December 2026. Nothing here is built. Platform facts were checked that day against the numbered [sources](#sources). What I could not confirm is marked **not confirmed**.
+A spec, written 14 December 2026. [Build steps](#build-steps) 1 and 2 are built; the rest is not. Platform facts were checked that day against the numbered [sources](#sources). What I could not confirm is marked **not confirmed**.
 
-Fontez answered the four open questions the same day. His answers are in [Decisions](#decisions-14-december-2026) and the rest of the spec follows them.
+Fontez answered the open questions the same day. His answers are in [Decisions](#decisions-14-december-2026) and the rest of the spec follows them. What comes after this proof of concept is in [Next phase](#next-phase-votes-nobody-can-read).
 
 ## Summary
 
@@ -66,7 +66,7 @@ This is a hard rule, not a default. **The split** means anything that says or hi
 - The dashboard gets the split from a separate request that needs the control token, and only asks for it after **Show the split** is clicked.
 - **A test proves it.** It plays the same round twice through the real server, with the same voters at the same times but different votes, and records the public event stream. Every message before the reveal must be identical in both runs, the server's time stamp aside. It also checks that no such message names a hand. This test is part of build step 2 and must never be skipped.
 
-**What the rule does not cover: the chats themselves.** Typed votes are ordinary chat messages. Each chat sees only its own, but anyone who opens the other platform's chat can read them. streamDaddy cannot hide another site's chat. Two things blunt it and neither removes it: votes can change and the last one counts, so a chat can flood `!rock` and switch at the end; and the spy still has to count messages by hand. Whether this is acceptable is open with Fontez and is not settled here.
+**What the rule does not cover: the chats themselves.** Typed votes are ordinary chat messages. Each chat sees only its own, but anyone who opens the other platform's chat can read them. streamDaddy cannot hide another site's chat. Two things blunt it and neither removes it: votes can change and the last one counts, so a chat can flood `!rock` and switch at the end; and the spy still has to count messages by hand. Fontez accepted this for the proof of concept (decision 5). Closing it is the [next phase](#next-phase-votes-nobody-can-read).
 
 One practical point: **a chat box shown on stream gives the votes away** to everyone watching. Hide it while a vote is open.
 
@@ -224,7 +224,21 @@ Dropped by the decisions: the YouTube poll, Twitch clicks through Heat, our own 
 
 ## Choices I settled
 
-Votes can change. Anyone in the chat may vote; joining fills the sides and starts the match. One grace time, not a delay setting per platform. Random tie-break. No crowd-size correction. Chat against the streamer when one platform is connected. No logos. React with Vite, not Next.js. No Twitch Polls: they need affiliate or partner status and add nothing over typed votes. The dashboard's **Show the split** is not saved. The public event stream carries voter counts per side during a vote, because a count says nothing about which hand.
+Before building: votes can change. Anyone in the chat may vote; joining fills the sides and starts the match. One grace time, not a delay setting per platform. Random tie-break. No crowd-size correction. Chat against the streamer when one platform is connected. No logos. React with Vite, not Next.js. No Twitch Polls: they need affiliate or partner status and add nothing over typed votes. The dashboard's **Show the split** is not saved. The public event stream carries voter counts per side during a vote, because a count says nothing about which hand.
+
+While building step 2:
+
+- **The Game setting** is `game` in the saved settings: `trapdoors` (the default) or `rps`. It can only be changed while no round or match is on. Each game keeps its own settings, so each has its own join countdown and its own auto. The saved file keeps its old shape, Trapdoors' settings, with `game` and `rps` added.
+- **One event stream.** Every message says which game it is from. While rock paper scissors is selected the Trapdoors full view and overlay show nothing, and the Trapdoors dashboard says so and offers to switch back.
+- **The dashboard is at `/rps`.** `/dashboard` stays Trapdoors'.
+- **Settings built so far:** join countdown, vote time, grace, auto. Points to win is fixed at 1 until step 6. Side names are fixed as "Twitch chat" and "YouTube chat" until the overlay needs them.
+- **Both sides are needed.** A match starts only with a joined player on each side. Chat against the streamer is step 4.
+- **A third draw** gives nobody the point. With one point to win, that ends the match with no winner.
+- **A void round** is replayed with the full vote time. The second void round in a row ends the match.
+- **The server's state is the public state.** The votes are kept apart from it, inside the rules, and reach it in one step at the reveal. A changed vote sends no message at all. The state holds a count of who joined and the newest five names per side, not a list of everyone.
+- **Not built yet: the request for the split and the Show the split button.** Nothing in step 2 needs them, and until they exist no request at all returns the split before the reveal.
+- **Fake chatters** carry a side. Only the simulator may say which side a chatter is on; for a real chatter the side is the platform.
+- **YouTube chat is still only read while joining is open,** so YouTube viewers can join but not vote until step 5. Twitch chat is always read.
 
 ## Decisions, 14 December 2026
 
@@ -236,10 +250,25 @@ Fontez's answers, in his words.
 | 2 | Do you stream to Twitch and YouTube at the same time today? | "A" (yes, one OBS output to both) | Real YouTube chat is built straight after the one-chat version. |
 | 3 | Build the YouTube poll? | "A" (no: YouTube votes by typing, like Twitch) | No poll, no Google sign-in. A poll would also have broken decision 1: voters see the running count. |
 | 4 | What happens to Trapdoors? | "A, we will pivot this repo to a multi game monorepo starting with these 2 games" | Both games stay. The repo gets [one folder per game](#repo-layout-several-games). |
+| 5 | Anyone who opens the other platform's chat can read the typed votes. Is that acceptable? | "fine for now just to finish the proof of concept. But the end goal is to figure out how to do this. In the end, we should check out heat and if it's open source we should fork it also even if there's nothing like this for youtube I'm curious why? Is it possible? if we fork heat could we build something for youtube or some type of chrome extension that works with youtube live for this usecase? That's the next phase of this project" | Typed votes stay for the proof of concept, and the build steps do not change. Votes that cannot be read in the other chat are the [next phase](#next-phase-votes-nobody-can-read). |
 
-## Still open
+## Next phase: votes nobody can read
 
-**Anyone who opens the other platform's chat can read the typed votes.** The rule above covers everything streamDaddy shows; it cannot cover the chats. Fontez is being asked about this separately. Until he answers, the spec does not treat it as accepted.
+Not part of the proof of concept. Nothing here is researched or built yet.
+
+The goal, in Fontez's words: "the end goal is to figure out how to do this. In the end, we should check out heat and if it's open source we should fork it also even if there's nothing like this for youtube I'm curious why? Is it possible? if we fork heat could we build something for youtube or some type of chrome extension that works with youtube live for this usecase? That's the next phase of this project".
+
+What is known to start from:
+
+- Heat's GitHub repo, `scottgarner/Heat`, has no licence file (source 7). So it is public code but not open source. Forking it to build on needs the author's permission, or we write our own version.
+
+The questions that phase has to answer. **None of them is researched.**
+
+1. Is Heat still running?
+2. Would its author license it?
+3. Why does YouTube have nothing like a Twitch Extension?
+4. Would a Chrome extension for viewers on youtube.com work?
+5. What would that Chrome extension need? As far as we can see now: every viewer installs it, it is desktop only, and it needs a public server for the clicks.
 
 ## Sources
 
