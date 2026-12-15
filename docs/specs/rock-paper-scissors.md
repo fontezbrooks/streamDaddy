@@ -1,6 +1,6 @@
 # Rock paper scissors: Twitch chat against YouTube chat
 
-A spec, written 14 December 2026. [Build steps](#build-steps) 1 to 5 are built; step 6 is not. Platform facts were checked that day against the numbered [sources](#sources). What I could not confirm is marked **not confirmed**.
+A spec, written 14 December 2026. All six [build steps](#build-steps) are built. Platform facts were checked that day against the numbered [sources](#sources). What I could not confirm is marked **not confirmed**.
 
 Fontez answered the open questions the same day. His answers are in [Decisions](#decisions-14-december-2026) and the rest of the spec follows them. What comes after this proof of concept is in [Next phase](#next-phase-votes-nobody-can-read).
 
@@ -163,7 +163,7 @@ Reveal time, the number of draw replays and the replay clock are fixed in code u
 | Joining | Title, countdown, both side names with joined counts and newest names | Title, countdown, two counts |
 | Vote | Two fists facing each other, clock, votes in per side, score, how to vote | Fists, clock, how to vote |
 | Lock | The fists pump three times, no clock. The same pump every round | The same |
-| Reveal | The hands open, the verdict, then each side's split and the clutch pick | Hands and verdict |
+| Reveal | The hands open, the verdict, then each side's split and the clutch pick | Hands, verdict and the clutch pick |
 | Match over | The winner's name and colour fill the frame, with score and streak | Winner and score |
 
 ## What stays, what changes
@@ -219,7 +219,7 @@ One pull request each.
 3. **The overlay and full view:** drawn hands, clock, lock, reveal, match over. Also the request for the split and the dashboard's **Show the split**. Built.
 4. **Chat against the streamer.** After this you can play with one chat. Built.
 5. **Real YouTube chat,** straight after, because you stream to both at once (decision 2): listening during votes, the read after the lock, the disconnect rule, the quota warning. After this the first live test is the real game, Twitch against YouTube. Built, and tried only against a local stand-in for YouTube.
-6. **Best of three, clutch pick, streak.** Comeback rule and taunt can follow.
+6. **Best of three, clutch pick, streak.** Built. Comeback rule and taunt can follow.
 
 Dropped by the decisions: the YouTube poll, Twitch clicks through Heat, our own Twitch Extension, and removing Trapdoors.
 
@@ -305,6 +305,36 @@ While building step 5 (15 December 2026):
 - **Not used: `liveChatMessages.streamList`.** Google now recommends it over repeated reads: the server holds a connection open for about 10 seconds and pushes messages as they come, for 5 units a connection. That is about half the quota, votes would arrive at once, and the wait after the lock would go. It was not built because it cannot be tried without a real live stream, and step 5 had to work against a stand-in. Worth doing after the first real match.
 - **The stand-in.** `npm run fake-youtube` starts the game on port 4749 against a local copy of the two YouTube calls, with links that type in chat, use up the quota, end the stream and cut the network. The tests use the same stand-in.
 - **The test for the rule now also plays the round with real YouTube votes:** YouTube's voters type in the stand-in and reach the game through the real reader, twice, with different hands. One vote is changed and one is cast just before the lock ends, and both are delivered by the read after the lock; a third comes too late. Every message of the public event stream before the reveal must be the same in both runs, none may name a hand, and none may hold the API key. Two leaks were tried on purpose, and the test failed both times: the text of the newest YouTube message put in the chat's status, and a field that depended on the hand of a vote delivered after the lock.
+
+While building step 6 (15 December 2026):
+
+- **Points to win** is `pointsToWin`, 1 to 3, default 1. Like the kind of match, it is fixed when the match opens; a change counts from the next match. With 1, a match is what it was before.
+- **A round is one point to play for.** A point goes into the score with the reveal of its round. A new round starts after the reveal, with the full vote time, no votes, no pick and both draw replays available. Nobody has to join again.
+- **A match has a last round:** 3 rounds at 2 points, 5 at 3, and 1 at 1 point. Best of three means three. Without this, draws could keep a match going for ever, and no cost could be given for it.
+- **A third draw uses up the round.** Nobody gets the point and the next round is played. At 1 point to win that was the only round, so the match ends with no winner, as before.
+- **After the last round the side ahead wins,** even with fewer points than the setting. If the score is level, nobody wins.
+- **A match ends as soon as the side behind cannot catch up** in the rounds that are left. That is always so when a side reaches the points to win. After drawn rounds it can come earlier: 2 to 0 with one round left is over.
+- **A void round uses up no round** and keeps the score. It is played again. Two in a row still end the match, with no winner and auto off, whatever the score.
+- **A walkover is a point like any other.** A connected chat that does not vote loses that round, not the match.
+- **A dropped chat:** the replay keeps the score and the round number. If the chat is still down with no votes, the match ends with no winner, even if a side was ahead. A lead in half a match is not a win.
+- **The clutch pick** is one random voter among those whose last vote was the hand that took the point, from the same seeded random source as a tie-break. A walkover has one too. A draw and a void round have none. It is drawn when the lock ends and sent with the reveal.
+- **Against the streamer:** if the chat takes the point, one of its voters is named. If the streamer or the house takes it, there is no clutch pick: naming the streamer says nothing.
+- **The clutch pick is on the overlay too.** The stage table gave it to the full view only. But many streamers only use the overlay, seeing your own name is the point of it, and one line fits.
+- **Names.** They are cleaned and cut to 24 characters like every name, written as text, and kept to one line that is cut short with "…" when it does not fit. Marks stacked above and below letters are cut off at the line. A right-to-left name does not turn the words before it round.
+- **The score** is on the full view from the vote to the reveal, with "Round 2. First to 2" under it, and on both pages at match over. With 1 point to win it is not shown, because there is nothing to count. The overlay does not show it during the match, as the stage table says; the dashboard always does.
+- **The streak** counts matches won in a row by the same side against the same opponent, and is shown on the full view and the dashboard at match over from the second win. Another kind of match starts it again. A match played to the end with no winner ends it. A match that was stopped (End match, two void rounds, a dropped chat) does not touch it. It is kept in memory: a restart of the server forgets it. Matches of fake chatters count.
+- **"The house"** names the side for a round the house picked. The winner of a match of several rounds is "The streamer", even if the house picked in the last one.
+- **What a match costs now.** At the default times and a read every 5 seconds: 30 units for the join, 35 a round, 25 a draw replay.
+
+  | Points to win | No draws | Every round drawn twice first | Matches a day |
+  |---|---|---|---|
+  | 1 | 65 | 115 | about 150 |
+  | 2 | 100 to 135 | 285 | about 74 |
+  | 3 | 135 to 205 | 455 | about 48 |
+
+  Matches a day are counted with every round played and no draws. The dashboard warns when what is left is less than the longest match in the third column. A round played again because nobody voted or a chat dropped (35 units more) is not in these figures.
+- **The test for the rule now also plays whole matches.** A match to 2 points is played four times through the real server with real YouTube votes from the stand-in: once as it is, and once each with the votes of round 1, 2 or 3 changed. Every message up to the reveal of the changed round must be the same. In each round a YouTube vote arrives with the read after the lock, and from round 2 on a vote typed in the round before is handed over late and must not count. Two leaks of the clutch pick were planted on purpose, sent at the start of the lock under another name. All four tests that compare the stream failed on the first. The second leaked only from round 2 on, and only the new test failed.
+- **A small fault of step 5 found on the way:** when a round was replayed because the chat dropped, the dashboard still said "Picked", although the replay starts with no pick. It now starts again.
 
 ## Decisions, 14 December 2026
 
