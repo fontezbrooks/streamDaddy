@@ -19,12 +19,15 @@ export interface Result {
   outcome: Side | 'draw' | 'void';
   /** The streamer did not pick in time, so the house picked at random. */
   house: boolean;
+  /** One random voter who chose the hand that took the point. Null when nobody did, or when the streamer did. */
+  clutch: { side: Side; name: string } | null;
 }
 
 export interface Settings {
   joinSeconds: number;
   voteSeconds: number;
   graceSeconds: number;
+  pointsToWin: number;
   auto: boolean;
 }
 
@@ -41,6 +44,14 @@ export interface Match {
   graceMs: number;
   result: Result | null;
   winner: Side | null;
+  /** Points so far. A point is added with its reveal. */
+  score: PerSide<number>;
+  /** The round being played, from 1. A replay is the same round. */
+  round: number;
+  /** Points to win, fixed when the match opens. */
+  target: number;
+  /** Matches won in a row by the side that won the last one. */
+  streak: { side: Side; count: number } | null;
   endsAt: number | null;
   settings: Settings;
   /** Why the match closed. During a vote: why the round is being played again (a chat dropped with no votes in). */

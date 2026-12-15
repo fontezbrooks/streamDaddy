@@ -4,7 +4,7 @@
 import { useMemo, type CSSProperties } from 'react';
 import { Hand } from './Hand';
 import { STREAMER, type Match, type Side } from './live';
-import { clock, pickNote, pump, shownHand, sideNames, splitText, verdict, whyWon } from './view.js';
+import { clock, clutchName, overDetail, pickNote, pump, scoreLine, shownHand, sideNames, splitText, streakText, verdict } from './view.js';
 import './stage.css';
 
 const MAX_REPLAYS = 2;
@@ -65,15 +65,18 @@ function Joining({ match, view, left }: Pick<Props, 'match' | 'view'> & { left: 
   );
 }
 
-function Finished({ match, left }: Pick<Props, 'match'> & { left: string }) {
+function Finished({ match, view, left }: Pick<Props, 'match' | 'view'> & { left: string }) {
   const { winner, result, endsAt } = match;
-  const hand = winner && result ? result.hands[winner] : null;
+  // The last round can be one the winner of the match did not win.
+  const hand = winner && result?.outcome === winner ? result.hands[winner] : null;
+  const streak = view === 'full' ? streakText(match) : null;
   const names = sideNames(match);
   return (
     <>
       {winner && hand && <div className="rps-hand-box"><Hand hand={hand} isMirrored={winner === match.sides[1]} label={hand} /></div>}
       <h1 className="rps-headline">{winner ? `${names[winner]} wins` : 'No winner'}</h1>
-      <p className="rps-detail">{winner && result ? whyWon(result, names) : 'Still a draw after the replays'}</p>
+      <p className="rps-detail">{overDetail(match)}</p>
+      {streak && <p className="rps-detail">{streak}</p>}
       {endsAt !== null && <p className="rps-how">Next match in {left}</p>}
     </>
   );
@@ -89,6 +92,8 @@ export function Stage({ match, now, view }: Props) {
   const left = endsAt === null ? '' : clock(endsAt - now);
   const pumpStyle = beat ? ({ '--rps-beat': `${beat.beatMs}ms`, '--rps-delay': `${beat.delayMs}ms` } as CSSProperties) : undefined;
   const said = phase === 'reveal' && result ? verdict(result, sideNames(match)) : null;
+  const score = scoreLine(match);
+  const clutch = clutchName(match);
   const isArena = phase === 'vote' || phase === 'lock' || phase === 'reveal';
   return (
     <div className={`rps-stage rps-${view}`} data-phase={phase} data-winner={match.winner ?? 'nobody'} style={pumpStyle}>
@@ -99,6 +104,8 @@ export function Stage({ match, now, view }: Props) {
           <div className="rps-arena">
             <SideColumn match={match} view={view} side={match.sides[0]} />
             <div className="rps-centre">
+              {view === 'full' && score && <p className="rps-score">{score}</p>}
+              {view === 'full' && score && <p className="rps-round">Round {match.round}. First to {match.target}</p>}
               {phase === 'vote' && <p className="rps-clock">{left}</p>}
               {phase === 'vote' && replay > 0 && <p className="rps-detail">Draw. Replay {replay} of {MAX_REPLAYS}</p>}
               {/* The dashboard has the whole notice. Viewers only need to know why the round started again. */}
@@ -109,11 +116,13 @@ export function Stage({ match, now, view }: Props) {
             </div>
             <SideColumn match={match} view={view} side={match.sides[1]} />
           </div>
+          {/* A stranger's name: text only, on one line, cut short when it does not fit. <bdi> keeps its direction to itself. */}
+          {clutch && <p className="rps-clutch">Clutch pick: <bdi>{clutch}</bdi></p>}
           {phase === 'vote' && <p className="rps-how">{HOW_TO_VOTE}</p>}
           {phase === 'lock' && <p className="rps-how">Last votes are still counted</p>}
         </>
       )}
-      {phase === 'finished' && <Finished match={match} left={left} />}
+      {phase === 'finished' && <Finished match={match} view={view} left={left} />}
     </div>
   );
 }
