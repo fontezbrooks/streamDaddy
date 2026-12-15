@@ -79,7 +79,7 @@ export function Stage({ match, now, view }: Props) {
   const { phase, endsAt, result, replay } = match;
   // Worked out once per lock: the pump must not restart every time the page redraws.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const beat = useMemo(() => pump(match, now), [phase, endsAt, match.settings.graceSeconds]);
+  const beat = useMemo(() => pump(match, now), [phase, endsAt, match.graceMs]);
   if (phase === 'idle') return null;
 
   const left = endsAt === null ? '' : clock(endsAt - now);
