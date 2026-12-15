@@ -38,7 +38,7 @@ const BAD_SIDE = `A fake chatter's side must be one of: ${SIDES.join(', ')}.`;
 // The streamDaddy Twitch application (client type Public). A client ID is
 // public, not a secret: it only names the app on Twitch's sign-in page.
 // TWITCH_CLIENT_ID in the environment replaces it. Never put a token here.
-const DEFAULT_TWITCH_CLIENT_ID = 'tawqcj6dm4wonweuwfco7fcj7bswqw';
+export const DEFAULT_TWITCH_CLIENT_ID = 'tawqcj6dm4wonweuwfco7fcj7bswqw';
 // Where older versions kept the sign-in; it is moved to the user's settings folder at start-up.
 export const OLD_TWITCH_TOKEN_FILE = fileURLToPath(new URL('.twitch-tokens.json', REPO_ROOT));
 const TWITCH_TOKEN_NAME = 'twitch-tokens.json';
