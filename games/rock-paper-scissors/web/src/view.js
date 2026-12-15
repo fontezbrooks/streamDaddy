@@ -3,8 +3,43 @@
 /** How many times the fists pump during the lock. The same every round. */
 export const PUMPS = 3;
 const WINS = { rock: 'Rock crushes scissors', paper: 'Paper covers rock', scissors: 'Scissors cut paper' };
-const SIDES = ['twitch', 'youtube'];
 const REVEALED = ['reveal', 'finished'];
+const STREAMER = 'streamer';
+/** Plain text, no logos. The streamer's side is the house when the streamer did not pick in time. */
+/** @type {Record<string, string>} */
+const NAMES = { twitch: 'Twitch chat', youtube: 'YouTube chat', [STREAMER]: 'The streamer' };
+const HOUSE = 'The house';
+
+/**
+ * The result, once the server says the reveal is on. Before that the pages do not look at one.
+ * @template R
+ * @param {{phase: string, result: R | null}} match
+ * @returns {R | null}
+ */
+const revealed = (match) => (REVEALED.includes(match.phase) ? match.result : null);
+
+/**
+ * The name of each side in this match.
+ * @param {{phase: string, sides: string[], result: {house?: boolean} | null}} match
+ * @returns {Record<string, string>}
+ */
+export function sideNames(match) {
+  const isHouse = Boolean(revealed(match)?.house);
+  return Object.fromEntries(match.sides.map((side) => [side, side === STREAMER && isHouse ? HOUSE : NAMES[side]]));
+}
+
+/**
+ * What the streamer's side says under its hand after the reveal, where a chat shows its split.
+ * @param {{phase: string, result: {hands: Record<string, string | null>, house?: boolean} | null}} match
+ * @param {string} side
+ * @returns {string | null} null for a chat, and before the reveal
+ */
+export function pickNote(match, side) {
+  const result = revealed(match);
+  if (side !== STREAMER || !result) return null;
+  if (result.house) return 'No pick in time: the house picked';
+  return result.hands[side] ? 'The streamer picked' : 'No pick';
+}
 
 /**
  * @param {number} ms time left
@@ -23,8 +58,9 @@ export function clock(ms) {
  * @returns {'rock' | 'paper' | 'scissors' | null} null: the side did not vote
  */
 export function shownHand(match, side) {
-  if (!REVEALED.includes(match.phase) || !match.result) return 'rock';
-  return /** @type {'rock' | 'paper' | 'scissors' | null} */ (match.result.hands[side]);
+  const result = revealed(match);
+  if (!result) return 'rock';
+  return /** @type {'rock' | 'paper' | 'scissors' | null} */ (result.hands[side]);
 }
 
 /**
@@ -34,11 +70,32 @@ export function shownHand(match, side) {
  */
 export function verdict({ hands, outcome }, names) {
   if (outcome === 'void') return { headline: 'Nobody voted', detail: 'The round does not count' };
-  if (outcome === 'draw') return { headline: 'Draw', detail: `Both threw ${hands[SIDES[0]]}` };
+  if (outcome === 'draw') return { headline: 'Draw', detail: `Both threw ${Object.values(hands)[0]}` };
   const point = `${names[outcome]} takes the point`;
-  const silent = SIDES.find((side) => hands[side] === null);
+  const silent = Object.keys(hands).find((side) => hands[side] === null);
   if (silent) return { headline: point, detail: `${names[silent]} did not vote` };
   return { headline: WINS[/** @type {keyof typeof WINS} */ (hands[outcome])], detail: point };
+}
+
+/**
+ * Under "X wins" at match over: why. A walkover says who did not vote, not "takes the point" a second time.
+ * @param {{hands: Record<string, string | null>, outcome: string}} result
+ * @param {Record<string, string>} names the side names
+ * @returns {string}
+ */
+export function whyWon(result, names) {
+  const { headline, detail } = verdict(result, names);
+  return Object.values(result.hands).includes(null) ? detail : headline;
+}
+
+/**
+ * One side's split, as the reveal shows it.
+ * @param {Record<string, number>} votes votes per hand
+ * @returns {string}
+ */
+export function splitText(votes) {
+  const hands = Object.keys(votes);
+  return hands.some((hand) => votes[hand] > 0) ? hands.map((hand) => `${hand} ${votes[hand]}`).join(' · ') : 'No votes';
 }
 
 /**
