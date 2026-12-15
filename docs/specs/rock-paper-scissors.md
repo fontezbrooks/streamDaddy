@@ -159,7 +159,7 @@ Reveal time, the number of draw replays and the replay clock are fixed in code u
 
 | Stage | Full view (1920×1080) | Small overlay (400×300) |
 |---|---|---|
-| Idle | Nothing | Nothing |
+| Idle | "Next match soon" and the last winner | Nothing |
 | Joining | Title, countdown, both side names with joined counts and newest names | Title, countdown, two counts |
 | Vote | Two fists facing each other, clock, votes in per side, score, how to vote | Fists, clock, how to vote |
 | Lock | The fists pump three times, no clock. The same pump every round | The same |
@@ -324,13 +324,13 @@ While building step 6 (15 December 2026):
 - **"The house"** names the side for a round the house picked. The winner of a match of several rounds is "The streamer", even if the house picked in the last one.
 - **What a match costs now.** At the default times and a connection of 10 seconds: 15 units for the join, 20 a round, 15 a draw replay.
 
-  | Points to win | No draws | Every round drawn twice first | Matches a day |
-  |---|---|---|---|
-  | 1 | 35 | 65 | about 285 |
-  | 2 | 55 to 75 | 165 | about 133 |
-  | 3 | 75 to 115 | 265 | about 86 |
+  | Points to win | No draws | Every round drawn twice first | The same, after 5 join countdowns | Matches a day |
+  |---|---|---|---|---|
+  | 1 | 35 | 65 | 125 | about 285 |
+  | 2 | 55 to 75 | 165 | 225 | about 133 |
+  | 3 | 75 to 115 | 265 | 325 | about 86 |
 
-  Matches a day are counted with every round played and no draws. The dashboard warns when what is left is less than the longest match in the third column. A round played again because nobody voted or a chat dropped (20 units more) is not in these figures.
+  Matches a day are counted with every round played and no draws. The dashboard warns when what is left is less than the longest match in the fourth column: joining can run its countdown 5 times when a side stays empty. A round played again because nobody voted or a chat dropped (20 units more) is not in these figures.
 - **The test for the rule now also plays whole matches.** A match to 2 points is played four times through the real server with real YouTube votes from the stand-in: once as it is, and once each with the votes of round 1, 2 or 3 changed. Every message up to the reveal of the changed round must be the same. In each round a YouTube vote is handed over after the lock, and from round 2 on a vote typed in the round before is handed over late and must not count. Two leaks of the clutch pick were planted on purpose, sent at the start of the lock under another name. All four tests that compare the stream failed on the first. The second leaked only from round 2 on, and only the new test failed.
 - **A small fault of step 5 found on the way:** when a round was replayed because the chat dropped, the dashboard still said "Picked", although the replay starts with no pick. It now starts again.
 
@@ -413,7 +413,10 @@ Fontez played the first match with the real Twitch and YouTube chats at once. Th
 - **The cause.** A browser opens at most six connections to one address, for all its tabs together, and each open page held one for its live stream. With six pages open nothing else got through. This was reproduced with stand-in chats; how many pages were open in that match is not known. The server was not at fault: it answers the split in every stage.
 - **A tab nobody looks at lets go of its stream,** and gets the whole state again when it is looked at. In OBS the stream stays open: OBS has connections of its own, and a source must be right the moment its scene is shown. Both games' pages use the one `shared/ui/stream.js`.
 - **Show the split asks again a second after the last answer,** so never two at once. Every request from a page is given up on after 5 seconds, and the page says why.
-- **Auto rematch is off at every start.** It was kept like the other settings, so once on it opened matches by itself at the next stream too. Trapdoors' auto is still kept. The switch is under the match buttons and applies at once. The rounds inside a match still follow on by themselves.
+- **Auto rematch is off at every start.** It was kept like the other settings, so once on it opened matches by itself at the next stream too. Trapdoors' auto works the same way. The switch is under the match buttons and applies at once. The rounds inside a match still follow on by themselves.
+- **The full view is no longer empty between matches.** It says "Next match soon" and names the last winner, as Trapdoors' does, or "Waiting for the streamer" before anybody has won. The overlay stays empty.
+- **The last winner** is the last side that won a match. A match nobody won, or one that was ended early, does not change it. It is kept in memory: a restart forgets it. It is told to the pages when a match is over, never before.
+- **The longest match now counts the join countdowns,** up to 5 of them, so the warning about YouTube's allowance no longer comes too late.
 
 ## Sources
 

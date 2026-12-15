@@ -4,7 +4,7 @@
 import { useMemo, type CSSProperties } from 'react';
 import { Hand } from './Hand';
 import { STREAMER, type Match, type Side } from './live';
-import { clock, clutchName, overDetail, pickNote, pump, scoreLine, shownHand, sideNames, splitText, streakText, verdict } from './view.js';
+import { clock, clutchName, lastWinnerText, overDetail, pickNote, pump, scoreLine, shownHand, sideNames, splitText, streakText, verdict } from './view.js';
 import './stage.css';
 
 const MAX_REPLAYS = 2;
@@ -87,7 +87,8 @@ export function Stage({ match, now, view }: Props) {
   // Worked out once per lock: the pump must not restart every time the page redraws.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const beat = useMemo(() => pump(match, now), [phase, endsAt, match.graceMs]);
-  if (phase === 'idle') return null;
+  // Between matches the overlay is empty. The full view says that more is coming.
+  if (phase === 'idle' && view === 'overlay') return null;
 
   const left = endsAt === null ? '' : clock(endsAt - now);
   const pumpStyle = beat ? ({ '--rps-beat': `${beat.beatMs}ms`, '--rps-delay': `${beat.delayMs}ms` } as CSSProperties) : undefined;
@@ -98,6 +99,7 @@ export function Stage({ match, now, view }: Props) {
   return (
     <div className={`rps-stage rps-${view}`} data-phase={phase} data-winner={match.winner ?? 'nobody'} style={pumpStyle}>
       <p className="rps-title">Rock paper scissors</p>
+      {phase === 'idle' && <><h1 className="rps-headline">Next match soon</h1><p className="rps-detail">{lastWinnerText(match)}</p></>}
       {phase === 'joining' && <Joining match={match} view={view} left={left} />}
       {isArena && (
         <>

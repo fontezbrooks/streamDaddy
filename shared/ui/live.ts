@@ -19,7 +19,7 @@ export interface PublicState {
   twitch?: TwitchSignIn;
   /** Whether there is an API key, never the key. `videoId` is the stream that was pasted. */
   youtube: { hasKey: boolean; videoId: string | null };
-  /** What a match costs of YouTube's daily quota, by the server's count. */
+  /** What a round or match costs of YouTube's daily quota, by the server's count. */
   youtubeNote: string | null;
   /** Set when the quota could run out. */
   youtubeWarning: string | null;
