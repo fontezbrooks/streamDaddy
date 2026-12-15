@@ -185,7 +185,8 @@ test('refresh saves the new refresh token before the new access token is used', 
   const refresh = fake.requests.find((r) => r.params.grant_type === 'refresh_token');
   assert.deepEqual(refresh.params, { client_id: fake.clientId, grant_type: 'refresh_token', refresh_token: first.refreshToken });
   assert.equal(auth.state.login, 'fakestreamer');
-  assert.equal(saved().login, 'fakestreamer');
+  // The login is written to the file in the background, after the chat is already connected.
+  await until(() => saved().login === 'fakestreamer', 'the login in the saved file');
 });
 
 test('two refreshes at once spend the one-time refresh token only once', async () => {
