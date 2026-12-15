@@ -40,13 +40,22 @@ const CLEARED = Object.freeze({
 });
 
 /**
+ * The split: how many votes each hand has on each side.
+ * @param {Iterable<{side: string, hand: string}>} votes
+ */
+function tally(votes) {
+  const split = perSide(() => ({ rock: 0, paper: 0, scissors: 0 }));
+  for (const { side, hand } of votes) split[side][hand] += 1;
+  return split;
+}
+
+/**
  * Each side throws its most voted hand; a tie inside a side is a random pick among the tied hands.
  * @param {Iterable<{side: string, hand: string}>} votes
  * @param {() => number} rng
  */
 function decide(votes, rng) {
-  const split = perSide(() => ({ rock: 0, paper: 0, scissors: 0 }));
-  for (const { side, hand } of votes) split[side][hand] += 1;
+  const split = tally(votes);
   const leaders = perSide((side) => {
     const most = Math.max(...Object.values(split[side]));
     return most === 0 ? [] : HANDS.filter((hand) => split[side][hand] === most);
@@ -190,6 +199,12 @@ export function createRps({ seed, ...overrides } = {}) {
       if (!bothSidesIn()) return refuse('Need at least one player on each side.');
       return startVote(now, state.settings.voteSeconds * 1000, 0);
     },
+
+    /**
+     * This round's split so far. It is private until the reveal: it must never be put in `state` or sent
+     * to a page shown on stream. The server gives it only to a request that carries the control token.
+     */
+    split() { return tally(votes.values()); },
 
     /** Stops the match and clears it, with no winner. Also switches auto off: the streamer said stop. */
     endRound() { return close(); },
