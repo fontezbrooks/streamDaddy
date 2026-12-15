@@ -92,6 +92,8 @@ export function parseYouTubeItem(item) {
  * `isFinal`: lasting, whichever way chat is read.
  */
 const failure = (message, flags = {}) => Object.assign(new Error(message), flags);
+/** The HTTP status for DEADLINE_EXCEEDED. The docs give a pushing connection a deadline of 30 seconds. */
+const DEADLINE = 504;
 const UNREACHABLE = 'Could not reach YouTube.';
 const STREAM_ENDED = 'The YouTube stream has ended.';
 // The reasons YouTube gives in an error's body that need their own words.
@@ -110,9 +112,9 @@ function refusal(status, error) {
   const given = error?.errors?.[0]?.reason;
   const reason = /^\w{1,40}$/.test(given) ? given : null;
   const answer = `HTTP ${status}${reason ? `, ${reason}` : ''}`;
-  if (Object.hasOwn(REASONS, reason)) return failure(REASONS[reason][0], { ...REASONS[reason][1], reason, answer });
+  if (Object.hasOwn(REASONS, reason)) return failure(REASONS[reason][0], { ...REASONS[reason][1], status, reason, answer });
   const hint = status === 403 ? ' (the key is not allowed, or the chat cannot be read)' : '';
-  return failure(`YouTube API answered HTTP ${status}${hint}.`, { isLasting: status < 500, reason, answer });
+  return failure(`YouTube API answered HTTP ${status}${hint}.`, { isLasting: status < 500, status, reason, answer });
 }
 
 /**
@@ -173,7 +175,7 @@ export function createYouTubeAdapter({ apiKey, videoId }, deps = {}) {
   let generation = 0; // bumping this stops the running listen loop
   /** @type {AbortController | null} closes the connection that is open now */
   let connection = null;
-  /** @type {{startedAt: number, hasPage: boolean} | null} the connection that is open now, and whether it has handed over a page */
+  /** @type {{openedAt: number, hasPage: boolean} | null} the connection that is open now: when YouTube answered, and whether it has handed over a page */
   let link = null;
   /** When the last old read that was handled started. */
   let lastReadAt = -Infinity;
@@ -229,8 +231,8 @@ export function createYouTubeAdapter({ apiKey, videoId }, deps = {}) {
 
   /**
    * One pushing connection, from opening it until it ends, or one old read. Every page goes to `take` as it arrives.
-   * Throws when YouTube refused or could not be reached. A pushing connection that was opened and then ends, however
-   * it ends, has simply ended: the next one carries on from the last page, or finds out what is wrong.
+   * Throws when YouTube refused or could not be reached. A pushing connection that was opened and then ends has
+   * simply ended: the next one carries on from the last page, or finds out what is wrong.
    * @returns {Promise<boolean>} whether YouTube ended it, and not a fault or we ourselves
    */
   async function readOnce(isPushed, pageToken, take) {
@@ -238,11 +240,11 @@ export function createYouTubeAdapter({ apiKey, videoId }, deps = {}) {
     const open = new AbortController();
     const cut = setTimeout(() => open.abort(), maxOpenMs);
     connection = open;
-    link = { startedAt: now(), hasPage: false };
     try {
       const params = { liveChatId, part: 'snippet,authorDetails', maxResults: MAX_RESULTS, ...(pageToken && { pageToken }) };
       const response = await request(isPushed ? PUSHED : READS, params, UNITS_PER_READ, open.signal);
       if (mine !== generation) return false;
+      link = { openedAt: now(), hasPage: false };
       down = null;
       say('connected', oldReads ?? CONNECTED);
       try {
@@ -255,6 +257,8 @@ export function createYouTubeAdapter({ apiKey, videoId }, deps = {}) {
       } catch (error) {
         if (error.isFinal) throw error;
         if (!isPushed) throw failure(UNREACHABLE);
+        // Refused after all. An error after a page was handed over, or YouTube's own deadline, is only the end.
+        if (error.answer && !link.hasPage && error.status !== DEADLINE) throw error;
         return false;
       }
       return true;
@@ -372,7 +376,7 @@ export function createYouTubeAdapter({ apiKey, videoId }, deps = {}) {
         if (mine !== generation || down) return true;
         if (oldReads) return lastReadAt > asked;
         const at = now();
-        return at - asked >= LAST_WAIT_MS && link !== null && (link.hasPage || at - link.startedAt >= FIRST_PAGE_MS);
+        return at - asked >= LAST_WAIT_MS && link !== null && (link.hasPage || at - link.openedAt >= FIRST_PAGE_MS);
       };
       while (!isIn()) await sleep(STEP_MS);
     },

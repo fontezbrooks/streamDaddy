@@ -65,6 +65,11 @@ export async function startFakeYouTube({ openMs = 10_000, pollingIntervalMillis 
     streams.add(stream);
     const timer = setTimeout(close, openMs, stream);
     res.on('close', () => { clearTimeout(timer); streams.delete(stream); });
+    if (fake.openingError) {
+      write(stream, errorBody(fake.openingError));
+      fake.openingError = null;
+      return close(stream);
+    }
     // The docs promise recent history on connecting. They do not promise an empty page to one who is up to date.
     if (pageToken === undefined || stream.next < messages.length || mode === 'offline') push(stream);
   };
@@ -106,6 +111,8 @@ export async function startFakeYouTube({ openMs = 10_000, pollingIntervalMillis 
     },
     /** Set this to refuse the next page token as not valid. */
     isForgetful: false,
+    /** @type {[number, string, string] | null} set this to make the next pushing connection open, send this error and close. */
+    openingError: null,
   };
 
   const routes = {
