@@ -7,7 +7,7 @@ This repo is a home for several games. Each game has its own folder under `games
 | Game | State |
 |---|---|
 | **Trapdoors** | Built. It is the game that runs today, and everything below describes it. |
-| **Rock paper scissors**, Twitch chat against YouTube chat | The rules are built and a match can be played with fake chatters on a bare text dashboard. The overlay, the full view, votes from real YouTube chat and playing with one chat are not built. See [Rock paper scissors](#rock-paper-scissors) and the [spec](docs/specs/rock-paper-scissors.md). |
+| **Rock paper scissors**, Twitch chat against YouTube chat | The rules, the full view and the overlay are built, and a match can be played with fake chatters. Votes from real YouTube chat and playing with one chat are not built. See [Rock paper scissors](#rock-paper-scissors) and the [spec](docs/specs/rock-paper-scissors.md). |
 
 In Trapdoors the streamer presses **Open round**, viewers type `!join` while a countdown runs, the round starts and plays itself, and one winner is announced.
 
@@ -53,13 +53,25 @@ bun run build
 Then `npm start` as usual and open `http://127.0.0.1:4747/rps`. To play a match with no accounts:
 
 1. Press **Switch to rock paper scissors**. The choice is saved.
-2. Press **Open match**, then **Add 5 to Twitch chat** and **Add 5 to YouTube chat**. A match needs at least one player on each side.
-3. Wait for the countdown or press **Start now**. During the vote press **Fake votes**: every fake chatter types a hand.
-4. The page shows the stages as text: the vote with how many have voted on each side, the lock, then the reveal with both hands, each side's split and who takes the point. A draw is replayed.
+2. Open `http://127.0.0.1:4747/full` or `http://127.0.0.1:4747/overlay` in another tab. These are the same two addresses as for Trapdoors: they show whichever game is selected.
+3. Press **Open match**, then **Add 5 to Twitch chat** and **Add 5 to YouTube chat**. A match needs at least one player on each side.
+4. Wait for the countdown or press **Start now**. During the vote press **Fake votes**: every fake chatter types a hand.
+5. Viewers see a purple fist and a red fist with a clock. When the clock ends the fists pump three times with no number, then both hands open with the verdict. A draw is replayed.
 
-Only the stages and the voter counts are sent to the pages before the reveal. No page, this one included, is told what was voted until then; the spec explains [the rule](docs/specs/rock-paper-scissors.md#votes-are-private-until-the-reveal).
+| | Full view, 1920×1080 | Overlay, 400×300 |
+|---|---|---|
+| The vote | ![Full view during a vote: two fists and a clock](docs/rps-full-view-vote.png) | ![Overlay during a vote](docs/rps-overlay-vote.png) |
+| The reveal | ![Full view at the reveal: scissors cut paper](docs/rps-full-view-reveal.png) | ![Overlay at the reveal](docs/rps-overlay-reveal.png) |
+| A draw | ![Full view at a draw](docs/rps-full-view-draw.png) | ![Overlay at a draw](docs/rps-overlay-draw.png) |
+| Match over | ![Full view, Twitch chat wins](docs/rps-full-view-winner.png) | ![Overlay, Twitch chat wins](docs/rps-overlay-winner.png) |
 
-While rock paper scissors is selected, Trapdoors is switched off: its full view and overlay show nothing and its dashboard offers **Switch to Trapdoors**. The game can only be changed while no round or match is on. Without `bun install` and `bun run build`, Trapdoors works as before and `/rps` says what to run.
+(The pictures use fake chatters and the default times.)
+
+**Votes are private until the reveal.** Only the stages and the voter counts are sent to the pages before then, so the full view and the overlay cannot show what was voted: both hands are the same fist with the same pump, whatever the chats typed. The spec explains [the rule](docs/specs/rock-paper-scissors.md#votes-are-private-until-the-reveal).
+
+The dashboard at `/rps` shows the overlay as viewers see it, and the stages as text. Its **Show the split** button shows the votes per hand while a vote is on. It asks the server only after the click, with the dashboard's control token, and it is not saved: every load of the dashboard starts with the split hidden. Leave it hidden if the dashboard can be seen on stream, and hide any chat box on stream while a vote is open.
+
+While rock paper scissors is selected, Trapdoors is switched off and its dashboard offers **Switch to Trapdoors**. The game can only be changed while no round or match is on. Without `bun install` and `bun run build`, Trapdoors works as before, `/rps` says what to run, and with rock paper scissors selected the full view and the overlay show nothing.
 
 Rock paper scissors' settings (on its page): join countdown 30 seconds (5 to 600), vote time 20 seconds (10 to 60), grace for stream delay 8 seconds (0 to 30), auto rematch off. They are kept in the same saved settings file as Trapdoors'.
 
@@ -82,6 +94,8 @@ The server must be running on the same computer as OBS.
 2. For a main scene: URL `http://127.0.0.1:4747/full`, width 1920, height 1080.
 3. For a Just Chatting scene: URL `http://127.0.0.1:4747/overlay`, width 400, height 300. Move it to a corner. The page background is transparent; leave OBS's default custom CSS in place. The overlay shows nothing between rounds.
 4. Keep the dashboard open in your own browser, not in OBS. It is the only page that can control the game.
+
+**Both games use these two sources.** `/full` and `/overlay` show whichever game is selected, so nothing in OBS changes when you switch: the page in each source loads the other game by itself. Rock paper scissors needs the two build commands [above](#rock-paper-scissors) first, and its dashboard is `http://127.0.0.1:4747/rps`. Its full view has the same dark background as Trapdoors' and its overlay the same transparent one.
 
 Both views reconnect by themselves if the server restarts, and show the current state when they do. A restart forgets the round in progress and the last winner.
 
@@ -252,6 +266,8 @@ Run, in a real browser, with the simulator:
 - A repeated `!join` from the same chatter was ignored.
 - The server was stopped and started again; the views reconnected and the dashboard's controls worked without a manual reload.
 
+- Rock paper scissors' full view at 1920×1080 and overlay at 400×300, one match with 5 fake chatters a side and the default times: joining, a vote, the lock, a draw, its replay, a round Twitch chat won and match over. In the lock both fists had the same three-beat pump on both pages, and neither page showed a clock. The dashboard asked for the split only after **Show the split** was clicked and stopped when it was hidden again. With reduced motion switched on in the browser, the dashboard's copy of the overlay did not move. The game was switched to Trapdoors and back with both pages open: each loaded the other game by itself, and a Trapdoors round showed on the same two addresses.
+- From a fresh copy of the repo with nothing installed and nothing built: the tests passed, a Trapdoors round was played, and `/rps` said what to run.
 - Rock paper scissors, one match with 5 fake chatters a side and the default times, on its page at `/rps`: joining, a vote, a draw, its replay, a round nobody voted in, and a round Twitch chat won. The public event stream was recorded from start to finish: none of the 27 messages sent during a vote or a lock named a hand or held a result. Then back to Trapdoors on its own dashboard, where a round opened, started and ended as before.
 
 Not run live:
@@ -261,7 +277,8 @@ Not run live:
 - **YouTube adapter.** Tested only against messages copied from YouTube's documentation and fake connections. It has never read a real live chat, and the quota figures above are arithmetic, not measurements.
 - **The sign-in move.** Run against made-up files only, on macOS. Not run on Windows or Linux.
 - **Full-length rounds.** The 1-minute countdown and 5-minute rounds were run with a fake clock in the tests, not by waiting.
-- **OBS.** The pages have not been loaded in an OBS browser source.
+- **Rock paper scissors' pages with a wrong computer clock, a side that did not vote, a round nobody voted in, and a match with no winner.** The pages count from the server's time in the same way as Trapdoors', and the rules for these cases are tested, but the pages were not looked at in them.
+- **OBS.** The pages have not been loaded in an OBS browser source. Rock paper scissors' pages use only plain styles so that an older browser inside OBS can draw them, but that has not been tried.
 - **A real crowd.** Nothing has been tried with real chat speed or more than 20 players on screen. The full view has not been looked at with 50 or more names.
 
 ## Layout
@@ -286,8 +303,8 @@ games/
     test/                    node:test suite for the game
   rock-paper-scissors/
     rps.js                   the rules: sides, votes, lock, reveal, replays, settings
-    web/                     its React page (Vite, TypeScript); `bun run build` writes web/dist/, git-ignored
-    test/                    node:test suites: the rules, and the proof that votes stay private until the reveal
+    web/                     its React pages (Vite, TypeScript): the dashboard, and one page that is the full view and the overlay; `bun run build` writes web/dist/, git-ignored
+    test/                    node:test suites: the rules, what the pages work out from the public state, and the proof that votes stay private until the reveal
 ```
 
 `npm test` in the top folder runs every suite in `shared/` and in every game.
