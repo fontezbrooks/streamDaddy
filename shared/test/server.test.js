@@ -855,6 +855,43 @@ test('the game and both games\' settings are kept across a restart, in the same 
   assert.equal(second.app.game.state.settings.maxPlayers, 20);
 });
 
+test('rock paper scissors starts with auto off, also when it was on at the last stop; Trapdoors keeps its own', async (t) => {
+  const settingsFile = join(mkdtempSync(join(tmpdir(), 'streamdaddy-settings-')), 'settings.json');
+  writeFileSync(settingsFile, '{"auto":true,"game":"rps","rps":{"joinSeconds":45,"auto":true}}');
+  const { app: made, send } = await appWith(t, { settingsFile });
+  assert.deepEqual([made.game.state.settings.joinSeconds, made.game.state.settings.auto], [45, false]);
+  await send('settings', { game: 'trapdoors' });
+  assert.equal(made.game.state.settings.auto, true);
+});
+
+test('in every stage of a match the split is answered, End match stops it and what auto would open, and Open match works at once', async (t) => {
+  const { app: made, send } = await appWith(t);
+  await send('settings', { game: 'rps' });
+  const rps = made.game;
+  const stages = ['idle', 'joining', 'vote', 'lock', 'reveal', 'finished'];
+  for (const stage of stages) {
+    await send('settings', { auto: true });
+    if (stage !== 'idle') await send('open', { versus: 'chats' });
+    if (stage !== 'idle' && stage !== 'joining') {
+      for (const side of ['twitch', 'youtube']) await send('sim-join', { count: 1, side });
+      await send('start');
+      await send('sim-say', { name: 'Ann', text: '!rock', side: 'twitch' });
+      await send('sim-say', { name: 'Bob', text: '!paper', side: 'youtube' });
+    }
+    while (rps.state.phase !== stage) rps.tick(rps.state.endsAt);
+    const split = await send('split');
+    assert.equal(split.status, 200, stage);
+    assert.deepEqual(Object.keys((await split.json()).data), ['twitch', 'youtube'], stage);
+    assert.equal((await send('end')).status, 200, stage);
+    assert.deepEqual([rps.state.phase, rps.state.endsAt, rps.state.settings.auto], ['idle', null, false], stage);
+    rps.tick(Date.now() + 60 * 60 * 1000);
+    assert.equal(rps.state.phase, 'idle', `nothing opens by itself after ${stage}`);
+    assert.equal((await send('open', { versus: 'chats' })).status, 200, stage);
+    assert.equal(rps.state.phase, 'joining', stage);
+    await send('end');
+  }
+});
+
 test('a settings file saved before there were two games still loads, and a bad game part is ignored', async (t) => {
   const old = tempFile('settings.json');
   writeFileSync(old, '{"joinSeconds":45,"roundSeconds":120,"maxPlayers":0,"auto":false}');

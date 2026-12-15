@@ -23,6 +23,7 @@ const PLAIN = {
   '/overlay': 'games/trapdoors/public/overlay.html',
   '/client.js': 'games/trapdoors/public/client.js',
   '/style.css': 'games/trapdoors/public/style.css',
+  '/ui/stream.js': 'shared/ui/stream.js',
   '/ui/tokens.css': 'shared/ui/tokens.css',
   '/ui/player-chip.css': 'shared/ui/player-chip.css',
 };

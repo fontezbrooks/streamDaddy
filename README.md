@@ -52,6 +52,8 @@ Both games use these two sources: they show whichever game is selected, so nothi
 |---|---|
 | ![The Trapdoors dashboard while joining is open](docs/trapdoors-dashboard.png) | ![The rock paper scissors dashboard during a vote](docs/rps-dashboard.png) |
 
+Open as many tabs as you like: one you are not looking at disconnects, and is up to date again when you come back to it. If a button gets no answer from the server, the page says so after 5 seconds.
+
 (The pictures are from the local stand-ins for Twitch and YouTube.) The addresses are `/trapdoors` and `/rps`; `/` and `/dashboard` are the home page.
 
 ## Your chats
@@ -150,7 +152,9 @@ Kick delivers chat only to a public internet address, and this server listens on
 2. Viewers type `!join`. The vote needs one player on each side.
 3. They vote with `!rock`, `!paper` or `!scissors`, as often as they like; the last one counts. Against a chat, click your hand under **Your pick**. If you do not, the house picks at random.
 4. When the clock ends, votes still count for a few seconds, for viewers who see the stream late. Then both hands open. A draw is replayed, twice at most.
-5. **Rematch** plays another one.
+5. **Rematch** plays another one. Nothing opens by itself unless you tick **Auto rematch**, under the buttons. The rounds of a best of three or five do follow on by themselves.
+
+**End match** stops everything, also a rematch that auto is about to open, and switches auto off. **Open match** works again at once.
 
 **Votes are private until the reveal.** Nothing sent to the pages before then shows a vote or your pick, and the dashboard never shows which hand you picked. What it cannot hide is your mouse, and **Show the split**, so keep the dashboard off the stream.
 
@@ -162,13 +166,13 @@ Kick delivers chat only to a public internet address, and this server listens on
 | Vote time | 20 seconds | 10 to 60 |
 | Grace for stream delay | 8 seconds | 0 to 30. Raise it if your viewers see the stream later than that. |
 | Points to win | 1 | 1, 2 (best of three) or 3 (best of five) |
-| Auto | off | on or off |
+| Auto rematch | off, at every start | on or off, at once. A winner stays up for 10 seconds, then joining reopens, until **End match**. |
 
 YouTube votes count by the time they were typed, compared with this computer's clock, so the clock should be right. All the rules and why they are so: the [spec](docs/specs/rock-paper-scissors.md).
 
 ## Settings files
 
-Settings from the dashboards and the YouTube stream are kept in `.streamdaddy-settings.json`, and the count of YouTube units in `.streamdaddy-youtube-quota.json`, both in the top folder and git-ignored. Delete the first to go back to the defaults.
+Settings from the dashboards (all but **Auto rematch**) and the YouTube stream are kept in `.streamdaddy-settings.json`, and the count of YouTube units in `.streamdaddy-youtube-quota.json`, both in the top folder and git-ignored. Delete the first to go back to the defaults.
 
 These go in a `.env` file in the top folder (copy `.env.example`). All are optional:
 
@@ -217,7 +221,8 @@ shared/
   adapters/, twitch-auth.js  simulator, Twitch, YouTube; Connect Twitch
   youtube-link.js            finds the video id in a pasted link
   rules.js, rng.js           what every game's rules use
-  ui/                        the design library: tokens.css (the look), ui.css and the React components, the chats panel
+  ui/                        the design library: tokens.css (the look), ui.css and the React components, the chats panel;
+                             stream.js and requests.js, how every page talks to the server
   home/                      the home page
   dev/, test/                the stand-ins; tests
 games/

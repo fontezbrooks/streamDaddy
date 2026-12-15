@@ -6,11 +6,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { OtherGameCard } from '../../../../shared/ui/ChooseGame';
 import { ObsCard, RealChats, SettingsCard, TestingCard } from '../../../../shared/ui/cards';
-import { Button, Card, ErrorLine, Field, Hint, Page, Row, Select, StatusLine } from '../../../../shared/ui/components';
+import { Button, Card, Check, ErrorLine, Field, Hint, Page, Row, Select, StatusLine } from '../../../../shared/ui/components';
 import { Connections } from '../../../../shared/ui/Connections';
 import { post, useAction } from '../../../../shared/ui/control';
 import { GAMES } from '../../../../shared/ui/games';
 import { useLive } from '../../../../shared/ui/live';
+import { repeat } from '../../../../shared/ui/requests.js';
 import { render } from '../../../../shared/ui/render';
 import { Stage } from './Stage';
 import { CHATS, HANDS, STREAMER, type Hand, type Match, type Result, type ServerState, type Settings, type Side, type Split } from './live';
@@ -152,6 +153,8 @@ function MatchCard({ match, now }: { match: Match; now: number }) {
         <Button disabled={phase !== 'joining'} onClick={() => void act('start')}>Start now</Button>
         <Button kind="danger" disabled={phase === 'idle'} onClick={() => void act('end')}>End match</Button>
       </Row>
+      {/* Shows what the server has, so it goes off by itself when End match switches it off. */}
+      <Check label="Auto rematch: after a match, open the next one by itself" checked={match.settings.auto} onChange={(event) => void act('settings', { auto: event.target.checked })} />
       <ErrorLine>{error}</ErrorLine>
       <RealChats state={match} word="match" />
       <Row><Select label="Kind of match" options={VERSUS} value={versus} onChange={(event) => setVersus(event.target.value)} /></Row>
@@ -163,8 +166,8 @@ function MatchCard({ match, now }: { match: Match; now: number }) {
 function MatchSettings({ settings }: { settings: Settings }) {
   return (
     <SettingsCard
-      title="Match settings" settings={settings} autoLabel="Auto: after a match, open a rematch by itself"
-      hint="Auto applies at once. The times apply from the next countdown and the next vote, the points to win from the next match. The grace is extra time after the clock, for viewers who see the stream late. Settings are kept when the game restarts."
+      title="Match settings" settings={settings}
+      hint="The times apply from the next countdown and the next vote, the points to win from the next match. The grace is extra time after the clock, for viewers who see the stream late. Settings are kept when the game restarts."
     >
       <Field label="Join countdown (seconds)" name="joinSeconds" type="number" min={5} max={600} required defaultValue={settings.joinSeconds} />
       <Field label="Vote time (seconds)" name="voteSeconds" type="number" min={10} max={60} required defaultValue={settings.voteSeconds} />
@@ -176,7 +179,7 @@ function MatchSettings({ settings }: { settings: Settings }) {
 
 /** The split, asked for only after Show the split was clicked, and no longer once it is hidden again. */
 function SplitCard({ match }: { match: Match }) {
-  const { act, error } = useAction();
+  const [error, setError] = useState('');
   // Never saved: every load of the dashboard starts with the split hidden.
   const [isShown, setIsShown] = useState(false);
   const [split, setSplit] = useState<Split | null>(null);
@@ -185,19 +188,18 @@ function SplitCard({ match }: { match: Match }) {
   useEffect(() => {
     if (!isShown) return;
     let isStopped = false;
-    const ask = async () => {
-      const { data } = await act<Split>('split');
-      if (!isStopped) setSplit(data);
-    };
-    void ask();
-    const asking = setInterval(() => void ask(), SPLIT_MS);
+    const stop = repeat(async () => {
+      const answer = await post<Split>('split');
+      if (isStopped) return;
+      setSplit(answer.data);
+      setError(answer.error ?? '');
+    }, SPLIT_MS);
     return () => {
       isStopped = true;
-      clearInterval(asking);
+      stop();
       setSplit(null);
+      setError('');
     };
-    // `act` is made again on every draw and always does the same.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isShown]);
 
   return (
