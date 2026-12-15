@@ -9,6 +9,26 @@ import http from 'node:http';
 const SCOPE = 'user:read:chat';
 const ACCESS_TOKEN_SECONDS = 4 * 60 * 60;
 const KEEPALIVE_MS = 5_000;
+const HOLD_EVENT = 'automod.message.hold';
+const MANAGE_AUTOMOD = 'moderator:manage:automod';
+const MANAGE_TERMS = 'moderator:manage:blocked_terms';
+const PAGE_SIZE = 20;
+
+// Twitch's guide: a term matches when all its words are in the message, in any order, in any
+// case, and * stands for the rest of a word. https://dev.twitch.tv/docs/chat/moderation/
+// Guess: the docs do not say whether "!rock" also matches "rock". `ignoresPunctuation` tries both.
+function termMatches(term, text, ignoresPunctuation) {
+  const clean = (word) => (ignoresPunctuation ? word.replace(/[^\p{L}\p{N}*]/gu, '') : word);
+  const words = (value) => value.toLowerCase().split(/\s+/).map(clean).filter(Boolean);
+  const said = words(text);
+  return words(term).every((wanted) => said.some((word) => {
+    const core = wanted.replaceAll('*', '');
+    if (wanted.startsWith('*') && wanted.endsWith('*')) return word.includes(core);
+    if (wanted.startsWith('*')) return word.endsWith(core);
+    if (wanted.endsWith('*')) return word.startsWith(core);
+    return word === core;
+  }));
+}
 
 export async function startFakeTwitch({ interval = 5 } = {}) {
   let counter = 0;
@@ -21,6 +41,11 @@ export async function startFakeTwitch({ interval = 5 } = {}) {
     refreshTokens: new Set(),
     sockets: [],
     down: false, // true: every request answers 503
+    grants: new Map(), // access or refresh token -> its scopes, when not just reading chat
+    terms: [], // the channel's blocked terms: { id, text, created_at, updated_at, expires_at }, plus isPrivate, which Twitch never shows
+    held: new Map(), // message id -> 'held' | 'ALLOW' | 'DENY'
+    ignoresPunctuation: () => false, // given the term; true: "!rock" also catches "rock"
+    exempt: [], // badge names whose messages are never held, such as 'vip'
     /** Act as the streamer on twitch.tv/activate. */
     approve() { for (const device of fake.devices.values()) if (device.state === 'pending') device.state = 'approved'; },
     deny() { for (const device of fake.devices.values()) if (device.state === 'pending') device.state = 'denied'; },
@@ -36,13 +61,50 @@ export async function startFakeTwitch({ interval = 5 } = {}) {
       };
       for (const socket of fake.sockets) socket.receive(frame);
     },
+    addTerm(text, more = {}) {
+      const at = new Date().toISOString();
+      const term = { broadcaster_id: fake.user.user_id, moderator_id: fake.user.user_id, id: `fake-term-${++counter}`, text, created_at: at, updated_at: at, expires_at: null, ...more };
+      fake.terms = [term, ...fake.terms];
+      return term;
+    },
+    /** Someone types in the channel's chat. A public blocked term holds it and tells the app; a private one only holds it. */
+    type(text, { id, name, badges = [] }) {
+      const isExempt = badges.some((badge) => fake.exempt.includes(badge));
+      const found = isExempt ? [] : fake.terms.filter((term) => termMatches(term.text, text, fake.ignoresPunctuation(term.text)));
+      const messageId = `fake-message-${++counter}`;
+      const message = { text, fragments: [{ type: 'text', text, emote: null, cheermote: null }] };
+      const send = (type, event) => {
+        const frame = { metadata: { message_type: 'notification', subscription_type: type, message_timestamp: new Date().toISOString() }, payload: { event } };
+        for (const socket of fake.sockets) if (socket.types.has(type)) socket.receive(frame);
+      };
+      if (!found.length) {
+        send('channel.chat.message', { chatter_user_id: id, chatter_user_login: name.toLowerCase(), chatter_user_name: name, message_id: messageId, message, badges: badges.map((badge) => ({ set_id: badge, id: '1', info: '' })) });
+        return;
+      }
+      fake.held.set(messageId, 'held');
+      if (found.some((term) => term.isPrivate)) return;
+      send(HOLD_EVENT, {
+        broadcaster_user_id: fake.user.user_id, user_id: id, user_login: name.toLowerCase(), user_name: name, message_id: messageId, message,
+        reason: 'blocked_term', automod: null, held_at: new Date().toISOString(),
+        blocked_term: { terms_found: found.map((term) => ({ term_id: term.id, owner_broadcaster_user_id: fake.user.user_id, boundary: { start_pos: 0, end_pos: text.length - 1 } })) },
+      });
+    },
   };
 
-  const issue = () => {
+  const scopesOf = (token) => fake.grants.get(token) ?? [SCOPE];
+  // Answers the error Twitch documents when the token or its permission is missing.
+  const lacks = (token, scope) => {
+    if (!fake.accessTokens.has(token)) return bad('Invalid OAuth token', 401);
+    return scopesOf(token).includes(scope) ? null : bad(`Missing scope: ${scope}`, 401);
+  };
+  const shown = ({ isPrivate, ...term }) => term;
+
+  const issue = (scopes = [SCOPE]) => {
     const pair = { access: `fake-access-${++counter}`, refresh: `fake-refresh-${counter}` };
     fake.accessTokens.set(pair.access, ACCESS_TOKEN_SECONDS);
     fake.refreshTokens.add(pair.refresh);
-    return { access_token: pair.access, refresh_token: pair.refresh, expires_in: ACCESS_TOKEN_SECONDS, scope: [SCOPE], token_type: 'bearer' };
+    for (const token of Object.values(pair)) fake.grants.set(token, scopes);
+    return { access_token: pair.access, refresh_token: pair.refresh, expires_in: ACCESS_TOKEN_SECONDS, scope: scopes, token_type: 'bearer' };
   };
   const bad = (message, status = 400) => [status, { status, message }];
 
@@ -51,7 +113,7 @@ export async function startFakeTwitch({ interval = 5 } = {}) {
       if (params.client_id !== fake.clientId) return bad('invalid client');
       const userCode = `FAKE${String(++counter).padStart(4, '0')}`;
       const deviceCode = `fake-device-${counter}`;
-      fake.devices.set(deviceCode, { userCode, state: 'pending' });
+      fake.devices.set(deviceCode, { userCode, state: 'pending', scopes: params.scopes?.split(' ') });
       return [200, { device_code: deviceCode, expires_in: 1800, interval, user_code: userCode, verification_uri: `https://www.twitch.tv/activate?public=true&device-code=${userCode}` }];
     },
     'POST /oauth2/token': ({ params }) => {
@@ -59,7 +121,7 @@ export async function startFakeTwitch({ interval = 5 } = {}) {
       if (params.grant_type === 'refresh_token') {
         // One-time use: the old refresh token dies here, as the docs describe for Public apps.
         if (!fake.refreshTokens.delete(params.refresh_token)) return [400, { error: 'Bad Request', status: 400, message: 'Invalid refresh token' }];
-        return [200, issue()];
+        return [200, issue(scopesOf(params.refresh_token))];
       }
       if (params.grant_type !== 'urn:ietf:params:oauth:grant-type:device_code') return bad('invalid grant type');
       const device = fake.devices.get(params.device_code);
@@ -68,15 +130,48 @@ export async function startFakeTwitch({ interval = 5 } = {}) {
       if (device?.state === 'denied') return bad('access_denied');
       if (device?.state !== 'approved') return bad('invalid device code');
       device.state = 'used';
-      return [200, issue()];
+      return [200, issue(device.scopes)];
     },
     'GET /oauth2/validate': ({ token }) => {
       if (!fake.accessTokens.has(token)) return bad('invalid access token', 401);
-      return [200, { client_id: fake.clientId, ...fake.user, scopes: [SCOPE], expires_in: fake.accessTokens.get(token) }];
+      return [200, { client_id: fake.clientId, ...fake.user, scopes: scopesOf(token), expires_in: fake.accessTokens.get(token) }];
     },
     'POST /oauth2/revoke': ({ params }) => (fake.accessTokens.delete(params.token) ? [200, null] : bad('Invalid token')),
     'GET /helix/users': ({ params }) => [200, { data: [{ id: '9999', login: params.login }] }],
-    'POST /helix/eventsub/subscriptions': ({ token }) => (fake.accessTokens.has(token) ? [202, { data: [{ id: 'fake-sub' }] }] : bad('Invalid OAuth token', 401)),
+    'POST /helix/eventsub/subscriptions': ({ params, token }) => {
+      const problem = lacks(token, params.type === HOLD_EVENT ? MANAGE_AUTOMOD : SCOPE);
+      if (problem) return problem;
+      fake.sockets.find((socket) => socket.id === params.transport?.session_id)?.types.add(params.type);
+      return [202, { data: [{ id: 'fake-sub' }] }];
+    },
+    'GET /helix/moderation/blocked_terms': ({ params, token }) => {
+      const start = Number(params.after ?? 0);
+      const size = Number(params.first ?? PAGE_SIZE);
+      const page = fake.terms.slice(start, start + size);
+      // As documented: a full page has a cursor even when nothing is left.
+      return lacks(token, MANAGE_TERMS) ?? [200, { data: page.map(shown), pagination: page.length === size ? { cursor: String(start + size) } : {} }];
+    },
+    'POST /helix/moderation/blocked_terms': ({ params, token }) => {
+      // "If the blocked term already exists, the response contains the existing blocked term."
+      // Guess: if punctuation does not count, "rock" and "!rock" are the same term here too.
+      const bare = (text = '') => (fake.ignoresPunctuation(text) ? text.replace(/[^\p{L}\p{N}*]/gu, '') : text).toLowerCase();
+      const existing = fake.terms.find((term) => bare(term.text) === bare(params.text));
+      return lacks(token, MANAGE_TERMS) ?? (params.text ? [200, { data: [shown(existing ?? fake.addTerm(params.text))] }] : bad('The text field is required.'));
+    },
+    'DELETE /helix/moderation/blocked_terms': ({ params, token }) => {
+      const problem = lacks(token, MANAGE_TERMS);
+      if (problem) return problem;
+      fake.terms = fake.terms.filter((term) => term.id !== params.id);
+      return [204, null];
+    },
+    'POST /helix/moderation/automod/message': ({ params, token }) => {
+      const problem = lacks(token, MANAGE_AUTOMOD);
+      if (problem) return problem;
+      if (!fake.held.has(params.msg_id)) return bad('The message was not found.', 404);
+      if (fake.held.get(params.msg_id) !== 'held') return bad('The message was already allowed or denied.');
+      fake.held.set(params.msg_id, params.action);
+      return [204, null];
+    },
     // Buttons for a person trying the fake by hand.
     'GET /fake/approve': () => { fake.approve(); return [200, { done: 'approved' }]; },
     'GET /fake/deny': () => { fake.deny(); return [200, { done: 'denied' }]; },
@@ -109,14 +204,21 @@ export async function startFakeTwitch({ interval = 5 } = {}) {
 
   /** Give this to the adapter in place of WebSocket: it welcomes, then sends keepalives. */
   fake.WebSocket = class FakeEventSub {
-    constructor() {
+    constructor(url) {
+      const moved = fake.sockets.find((socket) => String(url).endsWith(socket.id));
       fake.sockets.push(this);
-      setImmediate(() => this.receive({ metadata: { message_type: 'session_welcome' }, payload: { session: { id: `fake-session-${++counter}`, keepalive_timeout_seconds: 10 } } }));
+      this.id = `fake-session-${++counter}`;
+      this.types = new Set(moved?.types); // what this connection subscribed to; a move keeps it
+      setImmediate(() => this.receive({ metadata: { message_type: 'session_welcome' }, payload: { session: { id: this.id, keepalive_timeout_seconds: 10 } } }));
       this.beat = setInterval(() => this.receive({ metadata: { message_type: 'session_keepalive' }, payload: {} }), KEEPALIVE_MS);
       this.beat.unref();
     }
     receive(frame) { if (!this.closed) this.onmessage?.({ data: JSON.stringify(frame) }); }
     close() { this.closed = true; clearInterval(this.beat); }
+    /** Twitch asks to continue on another connection. */
+    move() { this.receive({ metadata: { message_type: 'session_reconnect' }, payload: { session: { id: this.id, reconnect_url: `wss://fake/ws?session=${this.id}` } } }); }
+    /** The network went away. */
+    drop() { this.close(); this.onclose?.(); }
   };
   return fake;
 }
