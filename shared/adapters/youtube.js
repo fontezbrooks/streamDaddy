@@ -213,7 +213,8 @@ export function createYouTubeAdapter({ apiKey, videoId }, deps = {}) {
         }
         return release();
       }
-      if (liveChatId) return poll();
+      // After a lasting failure chat is not read again until a restart: asking would be charged and answered the same.
+      if (liveChatId && down !== 'lasting') return poll();
     },
     /**
      * One more read: comes back when a read that started after this call has been handled, so messages

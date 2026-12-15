@@ -109,6 +109,8 @@ export function createRps({ seed, ...overrides } = {}) {
   let pick = null;
   let emptyCountdowns = 0;
   let voidRounds = 0;
+  /** When this round's vote opened. A vote sent before it belongs to joining or to an earlier round. */
+  let voteOpenedAt = 0;
   /** This round is already the one replay a round gets when a chat dropped with no votes in. */
   let isDropReplay = false;
   const listeners = new Set();
@@ -145,6 +147,7 @@ export function createRps({ seed, ...overrides } = {}) {
     votes = new Map();
     pick = null;
     emptyCountdowns = 0;
+    voteOpenedAt = now;
     // graceMs is how long this round's lock will last: the setting as it is now. The pages time the fist pump by it.
     update({ phase: 'vote', voters: each(state.sides, () => 0), result: null, replay, graceMs: state.settings.graceSeconds * 1000, endsAt: now + voteMs, notice });
     return OK;
@@ -226,10 +229,11 @@ export function createRps({ seed, ...overrides } = {}) {
         return true;
       }
       if (state.phase !== 'vote' && state.phase !== 'lock') return false;
-      // The lock has an end. The server may still be waiting for the last read of a chat, and that read can
-      // bring votes sent in time and votes sent too late.
+      // A round has a start and an end, and a chat that is read every few seconds can hand a message over well
+      // after it was sent: one typed while joining was open, or in a round that was thrown away and replayed,
+      // or after the lock ended while the server waits for the last read.
       const sentAt = Number.isFinite(message.sentAt) ? message.sentAt : now;
-      if (state.phase === 'lock' && sentAt > state.endsAt) return false;
+      if (sentAt < voteOpenedAt || (state.phase === 'lock' && sentAt > state.endsAt)) return false;
       const typed = VOTE_COMMAND.exec(text);
       if (!typed) return false;
       const hand = HANDS.find((name) => name[0] === typed[1][0].toLowerCase());

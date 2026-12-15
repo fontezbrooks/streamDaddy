@@ -728,3 +728,26 @@ test('the streamer\'s pick has the same end as the votes: none after the lock is
   game.tick(lockEnds + 1000);
   assert.deepEqual(game.state.result.hands, { streamer: 'rock', youtube: 'scissors' });
 });
+
+test('a vote sent before this round\'s vote opened does not count, however late it is delivered', () => {
+  const { game, at } = inVote();
+  // Typed while joining was still open, and read a few seconds into the vote.
+  assert.equal(game.handleChat({ ...chat('yuri', '!rock', 'youtube'), sentAt: at - 1 }, at + 4000), false);
+  assert.equal(game.handleChat({ ...chat('yana', '!rock', 'youtube'), sentAt: at }, at + 4000), true, 'the first moment of the vote counts');
+  assert.deepEqual(game.state.voters, { twitch: 0, youtube: 1 });
+});
+
+test('votes of a round that was thrown away are not counted in its replay when the chat hands them over late', () => {
+  const { game, at } = inVote();
+  game.handleChat(chat('tess', '!rock', 'twitch'), at + 1000);
+  game.tick(at + VOTE_MS);
+  const replayAt = at + VOTE_MS + GRACE_MS;
+  // YouTube chat was down for the whole round, so the round is replayed. Then it comes back with what was typed meanwhile.
+  game.tick(replayAt, ['youtube']);
+  assert.equal(game.handleChat({ ...chat('yuri', '!paper', 'youtube'), sentAt: at + 5000 }, replayAt + 3000), false, 'a vote for the round that was thrown away');
+  assert.equal(game.handleChat({ ...chat('yana', '!scissors', 'youtube'), sentAt: replayAt + 2000 }, replayAt + 3000), true, 'a vote for the replay');
+  game.handleChat(chat('tess', '!rock', 'twitch'), replayAt + 3000);
+  toReveal(game, replayAt);
+  assert.deepEqual(game.state.result.split.youtube, { rock: 0, paper: 0, scissors: 1 });
+  assert.equal(game.state.result.outcome, 'twitch');
+});

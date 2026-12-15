@@ -131,7 +131,7 @@ With both chats connected when you press **Open match**, Twitch chat plays YouTu
 
 What to know before you try it:
 
-- **A YouTube vote counts by the time it was typed,** which YouTube tells the game with each message. A vote typed after the lock ended does not count, even if it arrives during the last read.
+- **A YouTube vote counts by the time it was typed,** which YouTube tells the game with each message. A vote typed after the lock ended does not count, even if it arrives during the last read. Nor does one typed before the vote opened.
 - **YouTube viewers see the stream later than they type.** The 8 seconds of grace are for that. If your YouTube delay is longer, raise **Grace for stream delay**.
 - **This computer's clock should be right.** YouTube's send times are compared with it. A clock that is seconds off cuts YouTube votes off that much early or late.
 - **Members-only and private chats cannot be read** with an API key.
