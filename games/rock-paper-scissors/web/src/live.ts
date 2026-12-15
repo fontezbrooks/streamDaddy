@@ -2,16 +2,23 @@
 // The public event stream needs no token and never carries the split before the reveal.
 import { useEffect, useRef, useState } from 'react';
 
-export type Side = 'twitch' | 'youtube';
+/** A chat that can be a side. */
+export type Chat = 'twitch' | 'youtube';
+/** A side of a match: a chat, or the streamer when only one chat is in the match. */
+export type Side = Chat | 'streamer';
 export type Hand = 'rock' | 'paper' | 'scissors';
+/** One value for each of the two sides of the match. */
 export type PerSide<T> = Record<Side, T>;
-export type Split = PerSide<Record<Hand, number>>;
+/** The votes per hand in each chat of the match. The streamer's side has a pick, not a split. */
+export type Split = Partial<Record<Side, Record<Hand, number>>>;
 
 export interface Result {
   hands: PerSide<Hand | null>;
   split: Split;
   tied: PerSide<boolean>;
   outcome: Side | 'draw' | 'void';
+  /** The streamer did not pick in time, so the house picked at random. */
+  house: boolean;
 }
 
 export interface Settings {
@@ -24,6 +31,8 @@ export interface Settings {
 export interface Match {
   game: 'rps';
   phase: 'idle' | 'joining' | 'vote' | 'lock' | 'reveal' | 'finished';
+  /** The two sides, left then right: the two chats, or one chat and the streamer. Fixed when the match opens. */
+  sides: Side[];
   joined: PerSide<number>;
   newest: PerSide<string[]>;
   voters: PerSide<number>;
@@ -35,14 +44,15 @@ export interface Match {
   endsAt: number | null;
   settings: Settings;
   notice: string | null;
+  chats: { platform: string; status: string; detail?: string }[];
 }
 
 /** What the server sends to every page. `now` is the server's clock; `bootId` changes when it restarts. */
 export type ServerState = (Match | { game: 'trapdoors' }) & { bootId: string; now: number };
 
-export const SIDES: Side[] = ['twitch', 'youtube'];
+export const CHATS: Chat[] = ['twitch', 'youtube'];
+export const STREAMER = 'streamer';
 export const HANDS: Hand[] = ['rock', 'paper', 'scissors'];
-export const SIDE_NAMES: PerSide<string> = { twitch: 'Twitch chat', youtube: 'YouTube chat' };
 const CLOCK_MS = 250;
 const RECONNECT_MS = 2000;
 

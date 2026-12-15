@@ -1,12 +1,13 @@
 // The rock paper scissors dashboard. Everything shown comes from the public event stream, so this page
 // cannot know the split before the reveal, with one exception: after Show the split is clicked it asks the
-// server for the split, a request that needs the control token. Names come from strangers; React writes
-// them as plain text.
-import { StrictMode, useEffect, useState, type FormEvent } from 'react';
+// server for the split, a request that needs the control token. In a match against the streamer the pick is
+// sent from here and never shown back: the page keeps "picked" and not the hand. Names come from strangers;
+// React writes them as plain text.
+import { StrictMode, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Stage } from './Stage';
-import { HANDS, SIDES, SIDE_NAMES, useLive, type Hand, type Match, type Result, type Side, type Split } from './live';
-import { clock } from './view.js';
+import { CHATS, HANDS, STREAMER, useLive, type Hand, type Match, type Result, type Side, type Split } from './live';
+import { clock, sideNames } from './view.js';
 
 const WINS: Record<Hand, string> = { rock: 'Rock crushes scissors', paper: 'Paper covers rock', scissors: 'Scissors cut paper' };
 const FAKES_PER_PRESS = 5;
@@ -33,34 +34,47 @@ async function post<T>(action: string, body: object = {}): Promise<Answer<T>> {
   }
 }
 
-const perSide = (text: (side: Side) => string): string => SIDES.map(text).join(', ');
+type Names = Record<string, string>;
+const VERSUS = [
+  ['auto', 'Decided by the connected chats'],
+  ['chats', 'Two chats (to test with fake chatters)'],
+  ['streamer', 'One chat against you (to test with fake chatters)'],
+] as const;
+const chatsOf = (match: Match): Side[] => match.sides.filter((side) => side !== STREAMER);
+const votesText = (votes: Record<Hand, number>): string => HANDS.map((hand) => `${hand} ${votes[hand]}`).join(', ');
 
-function resultLines({ hands, split, tied, outcome }: Result): string[] {
-  const thrown = SIDES.map((side) => {
+function resultLines({ hands, split, tied, outcome, house }: Result, sides: Side[], names: Names): string[] {
+  const thrown = sides.map((side) => {
     const hand = hands[side];
+    const votes = split[side];
+    if (!votes) return house ? `You did not pick in time, so the house picked for you: ${hand}.` : hand ? `You threw ${hand}.` : 'You did not pick.';
     const how = hand === null ? 'threw nothing: nobody voted' : `threw ${hand}${tied[side] ? ' (the side was split, so the hand was a random pick among its top hands)' : ''}`;
-    return `${SIDE_NAMES[side]} ${how}. Votes: rock ${split[side].rock}, paper ${split[side].paper}, scissors ${split[side].scissors}.`;
+    return `${names[side]} ${how}.${hand === null ? '' : ` Votes: ${votesText(votes)}.`}`;
   });
   if (outcome === 'void') return [...thrown, 'Nobody voted. The round is void.'];
-  if (outcome === 'draw') return [...thrown, `Both threw ${hands.twitch}. A draw.`];
+  if (outcome === 'draw') return [...thrown, `Both threw ${hands[sides[0]]}. A draw.`];
   const winningHand = hands[outcome];
-  const bothThrew = SIDES.every((side) => hands[side] !== null);
+  const bothThrew = sides.every((side) => hands[side] !== null);
   const why = bothThrew && winningHand ? `${WINS[winningHand]}.` : 'The other side did not vote.';
-  return [...thrown, `${why} ${SIDE_NAMES[outcome]} takes the point.`];
+  return [...thrown, `${why} ${names[outcome]} takes the point.`];
 }
 
 /** The whole match as lines of text. `left` is the time left in the current stage. */
 function matchLines(match: Match, left: string): string[] {
-  const votesIn = `Votes in: ${perSide((side) => `${SIDE_NAMES[side]} ${match.voters[side]}`)}.`;
+  const names: Names = sideNames(match);
+  const chats = chatsOf(match);
+  const isAgainstStreamer = match.sides.includes(STREAMER);
+  const votesIn = `Votes in: ${chats.map((side) => `${names[side]} ${match.voters[side]}`).join(', ')}.`;
   switch (match.phase) {
     case 'idle':
       return [match.notice ?? 'No match.', 'Press Open match when you are ready.'];
     case 'joining': {
-      const ready = SIDES.every((side) => match.joined[side] > 0);
+      const ready = chats.every((side) => match.joined[side] > 0);
+      const needed = isAgainstStreamer ? 'in the chat' : 'on each side';
       return [
-        'Joining is open. Viewers type !join in chat.',
-        ready ? `The vote opens in ${left}.` : `Waiting for at least one player on each side. The countdown restarts in ${left}.`,
-        ...SIDES.map((side) => `${SIDE_NAMES[side]}: ${match.joined[side]} joined${match.newest[side].length ? `. Newest: ${match.newest[side].join(', ')}` : ''}.`),
+        `${isAgainstStreamer ? `This match is ${names[chats[0]]} against you. ` : ''}Joining is open. Viewers type !join in chat.`,
+        ready ? `The vote opens in ${left}.` : `Waiting for at least one player ${needed}. The countdown restarts in ${left}.`,
+        ...chats.map((side) => `${names[side]}: ${match.joined[side]} joined${match.newest[side].length ? `. Newest: ${match.newest[side].join(', ')}` : ''}.`),
       ];
     }
     case 'vote':
@@ -71,19 +85,69 @@ function matchLines(match: Match, left: string): string[] {
     case 'lock':
       return ['Locked. Votes still count for a few seconds, for viewers who see the stream late.', votesIn];
     case 'reveal':
-      return match.result ? ['The reveal.', ...resultLines(match.result)] : [];
+      return match.result ? ['The reveal.', ...resultLines(match.result, match.sides, names)] : [];
     case 'finished':
       return [
-        ...(match.result ? resultLines(match.result) : []),
-        match.winner ? `Match over. ${SIDE_NAMES[match.winner]} wins.` : 'Match over. Still a draw after the replays, so nobody wins.',
+        ...(match.result ? resultLines(match.result, match.sides, names) : []),
+        match.winner ? `Match over. ${names[match.winner]} wins.` : 'Match over. Still a draw after the replays, so nobody wins.',
         ...(match.endsAt === null ? [] : [`Joining reopens in ${left}.`]),
       ];
   }
 }
 
+/**
+ * The streamer's pick, in a match of one chat against the streamer. The pick is private until the reveal, and
+ * this page may be on stream, so nothing here says which hand was picked: no pressed button, no focus left on
+ * it, no text. The page does not keep the hand at all, only "picked", which it asks the server for, so a
+ * reload shows the same.
+ */
+function Pick({ canPick, onError }: { canPick: boolean; onError: (error: string) => void }) {
+  const [isPicked, setIsPicked] = useState(false);
+  const status = useRef<HTMLParagraphElement>(null);
+
+  useEffect(() => {
+    if (!canPick) return;
+    let isStopped = false;
+    void post<{ picked: boolean }>('picked').then((answer) => {
+      if (!isStopped && answer.data?.picked) setIsPicked(true);
+    });
+    return () => {
+      isStopped = true;
+      setIsPicked(false);
+    };
+  }, [canPick]);
+
+  const pick = async (hand: Hand): Promise<void> => {
+    // Focus leaves the button at once and goes to the line above all three, so no focus ring marks the hand.
+    status.current?.focus();
+    onError('');
+    const answer = await post('pick', { hand });
+    if (answer.error) return onError(answer.error);
+    setIsPicked(true);
+  };
+
+  const said = !canPick
+    ? 'You pick here while the vote is open.'
+    : isPicked
+      ? 'Picked. You can change it until the lock ends.'
+      : 'No pick yet. If there is none when the lock ends, the house picks at random.';
+  return (
+    <>
+      <h2>Your pick</h2>
+      <p>This match is against you. Your pick is private until the reveal, like the votes: this page never shows which hand you picked.</p>
+      <p ref={status} tabIndex={-1} role="status" className="rps-pick-status">{said}</p>
+      <p>
+        {HANDS.map((hand) => <button key={hand} type="button" className="rps-pick" disabled={!canPick} onClick={() => void pick(hand)}>{hand}</button>)}
+      </p>
+    </>
+  );
+}
+
 function App() {
   const { state, isLive, now } = useLive();
   const [error, setError] = useState('');
+  // Not saved: every load starts with the kind of match decided by the connected chats.
+  const [versus, setVersus] = useState<string>(VERSUS[0][0]);
   // Never saved: every load of the dashboard starts with the split hidden.
   const [isSplitShown, setIsSplitShown] = useState(false);
   const [split, setSplit] = useState<Split | null>(null);
@@ -145,6 +209,11 @@ function App() {
 
   const { phase, settings, endsAt } = state;
   const left = endsAt === null ? '' : clock(endsAt - now);
+  const names: Names = sideNames(state);
+  const isAgainstStreamer = state.sides.includes(STREAMER);
+  // Fake chatters stand in for the chats of the match that is on, or for either chat when none is.
+  const fakeSides: Side[] = phase === 'idle' ? CHATS : chatsOf(state);
+  const connected = CHATS.filter((chat) => state.chats.some(({ platform, status }) => platform === chat && status === 'connected'));
   return (
     <main>
       <h1>streamDaddy: rock paper scissors</h1>
@@ -155,11 +224,25 @@ function App() {
         {matchLines(state, left).map((line) => <p key={line}>{line}</p>)}
       </div>
       <p>
-        <button type="button" disabled={phase !== 'idle' && phase !== 'finished'} onClick={() => void act('open')}>{phase === 'finished' ? 'Rematch' : 'Open match'}</button>{' '}
+        <button type="button" disabled={phase !== 'idle' && phase !== 'finished'} onClick={() => void act('open', { versus })}>{phase === 'finished' ? 'Rematch' : 'Open match'}</button>{' '}
         <button type="button" disabled={phase !== 'joining'} onClick={() => void act('start')}>Start now</button>{' '}
         <button type="button" disabled={phase === 'idle'} onClick={() => void act('end')}>End match</button>
       </p>
+      <p>
+        <label>Kind of match{' '}
+          <select value={versus} onChange={(event) => setVersus(event.target.value)}>
+            {VERSUS.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+          </select>
+        </label>
+      </p>
+      <p>
+        Connected chats: {connected.length ? connected.map((chat) => sideNames({ phase, sides: [chat], result: null })[chat]).join(', ') : 'none'}.
+        With one chat connected when the match opens, that chat plays against you. With both, or none, the two chats play each other.
+        The kind is fixed for the whole match.
+      </p>
       <p role="alert">{error}</p>
+
+      {isAgainstStreamer && <Pick canPick={phase === 'vote' || phase === 'lock'} onError={setError} />}
 
       <h2>What viewers see</h2>
       <p>
@@ -170,27 +253,28 @@ function App() {
 
       <h2>The split</h2>
       <p>Votes are private until the reveal. If this page can be seen on stream, keep the split hidden: it tells the other chat what to throw.</p>
+      {isAgainstStreamer && <p>You are playing this match. The split shows you what the chat is throwing. It never shows your pick.</p>}
       <p><button type="button" aria-pressed={isSplitShown} onClick={() => setIsSplitShown((shown) => !shown)}>{isSplitShown ? 'Hide the split' : 'Show the split'}</button></p>
       {isSplitShown && (
         <div role="status">
           {split
-            ? SIDES.map((side: Side) => <p key={side}>{SIDE_NAMES[side]}: {HANDS.map((hand) => `${hand} ${split[side][hand]}`).join(', ')}.</p>)
+            ? chatsOf(state).map((side) => <p key={side}>{names[side]}: {votesText(split[side] ?? { rock: 0, paper: 0, scissors: 0 })}.</p>)
             : <p>Asking…</p>}
         </div>
       )}
 
       <h2>Fake chatters</h2>
       <p>
-        {SIDES.map((side) => (
+        {fakeSides.map((side) => (
           <button key={side} type="button" onClick={() => void act('sim-join', { count: FAKES_PER_PRESS, side })}>
-            Add {FAKES_PER_PRESS} to {SIDE_NAMES[side]}
+            Add {FAKES_PER_PRESS} to {sideNames({ phase, sides: [side], result: null })[side]}
           </button>
         ))}{' '}
         <button type="button" onClick={() => void act('sim-vote')}>Fake votes</button>
       </p>
       <form onSubmit={say}>
         <label>Name <input name="name" maxLength={60} defaultValue="Tester" /></label>{' '}
-        <label>Side <select name="side">{SIDES.map((side) => <option key={side} value={side}>{SIDE_NAMES[side]}</option>)}</select></label>{' '}
+        <label>Side <select name="side">{fakeSides.map((side) => <option key={side} value={side}>{sideNames({ phase, sides: [side], result: null })[side]}</option>)}</select></label>{' '}
         <label>Message <input name="text" maxLength={200} defaultValue="!join" /></label>{' '}
         <button type="submit">Say it</button>
       </form>

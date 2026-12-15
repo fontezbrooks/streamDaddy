@@ -7,7 +7,7 @@ This repo is a home for several games. Each game has its own folder under `games
 | Game | State |
 |---|---|
 | **Trapdoors** | Built. It is the game that runs today, and everything below describes it. |
-| **Rock paper scissors**, Twitch chat against YouTube chat | The rules, the full view and the overlay are built, and a match can be played with fake chatters. Votes from real YouTube chat and playing with one chat are not built. See [Rock paper scissors](#rock-paper-scissors) and the [spec](docs/specs/rock-paper-scissors.md). |
+| **Rock paper scissors**, Twitch chat against YouTube chat, or one chat against the streamer | The rules, the full view and the overlay are built. A match can be played with fake chatters, and with one real chat against the streamer. Votes from real YouTube chat are not built. See [Rock paper scissors](#rock-paper-scissors) and the [spec](docs/specs/rock-paper-scissors.md). |
 
 In Trapdoors the streamer presses **Open round**, viewers type `!join` while a countdown runs, the round starts and plays itself, and one winner is announced.
 
@@ -68,6 +68,38 @@ Then `npm start` as usual and open `http://127.0.0.1:4747/rps`. To play a match 
 (The pictures use fake chatters and the default times.)
 
 **Votes are private until the reveal.** Only the stages and the voter counts are sent to the pages before then, so the full view and the overlay cannot show what was voted: both hands are the same fist with the same pump, whatever the chats typed. The spec explains [the rule](docs/specs/rock-paper-scissors.md#votes-are-private-until-the-reveal).
+
+#### One chat against you
+
+With only one chat connected when you press **Open match**, the match is that chat against you. The chat keeps its place and colour, and your side is named "The streamer" in teal. With both chats connected nothing changes: Twitch chat plays YouTube chat.
+
+| The vote | No pick in time | The dashboard after a pick |
+|---|---|---|
+| ![Full view during a vote against the streamer](docs/rps-full-view-streamer-vote.png) | ![Full view at the reveal: the house picked](docs/rps-full-view-house.png) | ![The dashboard says Picked and not which hand](docs/rps-dashboard-picked.png) |
+
+**A first test match with your real Twitch chat**, step by step:
+
+1. Get the new pages: in the top folder of the repo run `bun install`, then `bun run build`. The pages changed, so the build is needed again.
+2. Run `npm start`. Your saved Twitch sign-in connects by itself. If you have never pressed **Connect Twitch**, do it now on `http://127.0.0.1:4747/dashboard`, while Trapdoors is still the selected game: the rock paper scissors page has no sign-in button.
+3. Open `http://127.0.0.1:4747/rps` and press **Switch to rock paper scissors** if it asks.
+4. Read the line under the match buttons. It must say **Connected chats: Twitch chat.** If it says "none", Twitch is not connected yet: wait a few seconds, or go back to step 2. If it also names YouTube chat, the match will be the two chats against each other: set **Kind of match** to **One chat against you**.
+5. In OBS nothing changes: `/full` and `/overlay` are the same two sources. Keep the dashboard off the stream.
+6. Press **Open match**. The match text says "This match is Twitch chat against you". Viewers have 30 seconds to type `!join`. One is enough. **Start now** skips the rest of the wait.
+7. The vote opens for 20 seconds. Viewers type `!rock`, `!paper` or `!scissors`. Under **Your pick**, click a hand. The page says "Picked" and never which hand. You may click another hand to change it.
+8. When the clock ends the fists pump for 8 more seconds. Late votes still count, and so does a late pick or a change.
+9. The reveal: both hands open, with the verdict and the chat's split. Then the winner is named. A draw is replayed with a 10-second clock.
+10. Press **Rematch** for another one.
+
+What to know before you try it:
+
+- **If you do not pick in time, the house picks at random for you.** After the reveal your side is named "The house", and the full view says "No pick in time: the house picked".
+- **Nothing on stream says whether you have picked.** Your side shows "Picks in secret" for the whole vote. The pick is as private as the votes.
+- **Your mouse can give the pick away.** The page shows nothing after the click, but a viewer who sees the dashboard sees where you click. Keep the dashboard off the stream while you pick.
+- **You can read your own chat.** The chat's votes are ordinary chat messages, and so is the split behind **Show the split**. To play fair, pick before you look.
+- **If you pick and nobody in chat votes, you take the point.** If you do not pick and nobody votes, the round does not count and is played again; the second such round in a row ends the match.
+- **The kind of match is fixed when it opens.** If a chat connects or drops during a match, the match stays what it was. The next **Open match** or **Rematch** decides again. Auto rematch plays the same kind again.
+- **Only Twitch chat can play you for now.** YouTube chat is read only while joining is open, so YouTube viewers can join but not vote until real YouTube votes are built.
+- **To try it with no chat at all:** set **Kind of match** to **One chat against you**, press **Open match**, then **Add 5 to Twitch chat** and **Fake votes**. **Two chats** in the same list plays fake chatters against each other while your real Twitch chat is connected.
 
 The dashboard at `/rps` shows the overlay as viewers see it, and the stages as text. Its **Show the split** button shows the votes per hand while a vote is on. It asks the server only after the click, with the dashboard's control token, and it is not saved: every load of the dashboard starts with the split hidden. Leave it hidden if the dashboard can be seen on stream, and hide any chat box on stream while a vote is open.
 
@@ -267,17 +299,19 @@ Run, in a real browser, with the simulator:
 - The server was stopped and started again; the views reconnected and the dashboard's controls worked without a manual reload.
 
 - Rock paper scissors' full view at 1920×1080 and overlay at 400×300, one match with 5 fake chatters a side and the default times: joining, a vote, the lock, a draw, its replay, a round Twitch chat won and match over. In the lock both fists had the same three-beat pump on both pages, and neither page showed a clock. The dashboard asked for the split only after **Show the split** was clicked and stopped when it was hidden again. With reduced motion switched on in the browser, the dashboard's copy of the overlay did not move. The game was switched to Trapdoors and back with both pages open: each loaded the other game by itself, and a Trapdoors round showed on the same two addresses.
-- From a fresh copy of the repo with nothing installed and nothing built: the tests passed, a Trapdoors round was played, and `/rps` said what to run.
+- From a fresh copy of the repo with nothing installed and nothing built: the tests passed, a Trapdoors round was played, and `/rps` said what to run. This was done again after chat against the streamer was built.
+- Rock paper scissors, one chat against the streamer, with fake chatters and short times, on the dashboard, the full view and the overlay: a match with a pick, changed during the lock; a match where nobody picked and the house did; and a match where the streamer picked and the chat did not vote. After a click on a hand the three pick buttons were the same, mark for mark, whichever hand was clicked, the focus was on the status line and not on a button, and a reload of the dashboard said "Picked" and nothing more. Then one round of two chats, which looked as before.
+- Rock paper scissors' pages in the cases not looked at before: a side that did not vote, a round nobody voted in and its replay, and a match with no winner after three draws.
 - Rock paper scissors, one match with 5 fake chatters a side and the default times, on its page at `/rps`: joining, a vote, a draw, its replay, a round nobody voted in, and a round Twitch chat won. The public event stream was recorded from start to finish: none of the 27 messages sent during a vote or a lock named a hand or held a result. Then back to Trapdoors on its own dashboard, where a round opened, started and ended as before.
 
 Not run live:
 
-- **Rock paper scissors with real chat.** Only fake chatters have played it. Twitch chat reaches the game during a vote; YouTube chat is still read only while joining is open, so YouTube viewers cannot vote yet.
+- **Rock paper scissors with real chat.** Only fake chatters have played it, in both kinds of match. Twitch chat reaches the game during a vote; YouTube chat is still read only while joining is open, so YouTube viewers cannot vote yet. A match against the streamer with a real connected chat has run in the tests only, with a stand-in for the chat connection.
 - **Twitch.** Fontez connected his own channel with the button and one `!join` registered. Token renewal, the 4-hour and 30-day expiries and every failure message have run against the local fake of Twitch only. No timed or auto round has run with real Twitch chat.
 - **YouTube adapter.** Tested only against messages copied from YouTube's documentation and fake connections. It has never read a real live chat, and the quota figures above are arithmetic, not measurements.
 - **The sign-in move.** Run against made-up files only, on macOS. Not run on Windows or Linux.
 - **Full-length rounds.** The 1-minute countdown and 5-minute rounds were run with a fake clock in the tests, not by waiting.
-- **Rock paper scissors' pages with a wrong computer clock, a side that did not vote, a round nobody voted in, and a match with no winner.** The pages count from the server's time in the same way as Trapdoors', and the rules for these cases are tested, but the pages were not looked at in them.
+- **Rock paper scissors' pages with a wrong computer clock.** The pages count from the server's time in the same way as Trapdoors', but this was not looked at.
 - **OBS.** The pages have not been loaded in an OBS browser source. Rock paper scissors' pages use only plain styles so that an older browser inside OBS can draw them, but that has not been tried.
 - **A real crowd.** Nothing has been tried with real chat speed or more than 20 players on screen. The full view has not been looked at with 50 or more names.
 

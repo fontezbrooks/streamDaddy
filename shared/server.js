@@ -32,6 +32,8 @@ const NOT_RPS = 'Rock paper scissors is not the selected game.';
 const RPS_NOT_BUILT = 'The rock paper scissors page is not built yet. In the top folder of the repo run: bun install, then bun run build.';
 /** The Game setting. The server names each game it runs; there is no plugin system. */
 const GAME_NAMES = ['trapdoors', 'rps'];
+/** What Open match may be asked for. `auto` goes by the connected chats; the other two are there so fake chatters can play both kinds of match. */
+const VERSUS = ['auto', 'chats', 'streamer'];
 const BAD_SIDE = `A fake chatter's side must be one of: ${SIDES.join(', ')}.`;
 // The streamDaddy Twitch application (client type Public). A client ID is
 // public, not a secret: it only names the app on Twitch's sign-in page.
@@ -212,10 +214,21 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
     broadcast();
   });
 
+  // The kind of rock paper scissors match, decided when it opens and fixed until it is over: with only one
+  // chat connected, that chat plays the streamer. Returns the one chat, or undefined for the two chats.
+  const loneChat = (versus) => {
+    const connected = SIDES.filter((side) => chats.some((chat) => chat.platform === side && chat.status === 'connected'));
+    if (versus === 'chats' || (versus === 'auto' && connected.length !== 1)) return undefined;
+    return connected.length === 1 ? connected[0] : SIDES[0];
+  };
+
   const actions = {
     'twitch-connect': () => twitch?.auth.connect() ?? { ok: false, error: TWITCH_NOT_SET_UP },
     'twitch-disconnect': () => twitch?.auth.disconnect() ?? { ok: false, error: TWITCH_NOT_SET_UP },
-    open: () => games[active].openJoining(Date.now()),
+    open: ({ versus = VERSUS[0] }) => {
+      if (!VERSUS.includes(versus)) return { ok: false, error: `The kind of match must be one of: ${VERSUS.join(', ')}.` };
+      return active === 'rps' ? games.rps.openJoining(Date.now(), loneChat(versus)) : games[active].openJoining(Date.now());
+    },
     start: () => games[active].startRound(Date.now()),
     end: () => games[active].endRound(),
     // `game` picks the game; every other value is a setting of that game.
@@ -245,6 +258,10 @@ export function createApp({ token = randomBytes(24).toString('hex'), seed, setti
     // The one request that tells the split before the reveal. Like every action it needs the control token,
     // which no page shown on stream has. It reads the votes and changes nothing, so the pages are sent nothing.
     split: () => (active === 'rps' ? { ok: true, data: games.rps.split() } : { ok: false, error: NOT_RPS }),
+    // The streamer's pick against a chat. It is private like a vote: the answer does not say which hand, and the
+    // pages are sent nothing, not even that there was a pick. The dashboard asks `picked` to say "picked".
+    pick: ({ hand }) => (active === 'rps' ? games.rps.pick(hand) : { ok: false, error: NOT_RPS }),
+    picked: () => (active === 'rps' ? { ok: true, data: { picked: games.rps.picked() } } : { ok: false, error: NOT_RPS }),
     'sim-say': ({ name, text, side }) => {
       if (!sideOk(side)) return { ok: false, error: BAD_SIDE };
       if (!field(name).trim()) return { ok: false, error: 'Give the fake chatter a name.' };
