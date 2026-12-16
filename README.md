@@ -274,3 +274,7 @@ The game itself still asks only for `user:read:chat`. The test does not read or 
 - Every change gets its own branch (`feat/...`, `fix/...`, `docs/...`) and a pull request.
 - Fontez reviews and merges the pull request.
 - After a merge, update local `main`: `git switch main && git pull`.
+
+## Licence
+
+[MIT](LICENSE)

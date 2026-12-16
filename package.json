@@ -2,6 +2,7 @@
   "name": "streamdaddy",
   "version": "0.1.0",
   "description": "Chat games streamers run on their own stream. Local-only first version.",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "engines": { "node": ">=22.4" },
