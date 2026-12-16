@@ -17,13 +17,15 @@ It runs on the streamer's own computer only: no accounts of ours, no payments, n
 
 ## Start
 
-Needs [Node.js](https://nodejs.org) 22.4 or newer, and [bun](https://bun.sh).
+Needs [Node.js](https://nodejs.org) 22.4 or newer, and [bun](https://bun.sh) 1.4 or newer (`bun upgrade` updates an older one).
 
 ```sh
+git clone https://github.com/fontezbrooks/streamDaddy.git
+cd streamDaddy
 bun run start
 ```
 
-That is all you type, after a fresh clone and after every `git pull`. It installs and builds what is missing or out of date, then starts. Only a start that has something to install needs the internet. (`npm start` does the same, also without bun.)
+From then on the last line is all you type, also after every `git pull`. It installs and builds what is missing or out of date, then starts. Only a start that has something to install needs the internet. (`npm start` does the same, also without bun.)
 
 1. Open <http://127.0.0.1:4747/>.
 2. **Choose a game.** It opens the game's dashboard. **All games** leads back. If a round or match is on in the other game, the page asks before it ends it.
