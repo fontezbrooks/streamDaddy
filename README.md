@@ -1,11 +1,15 @@
 # streamDaddy
 
-Chat games a streamer runs on their own stream, for Twitch chat and YouTube chat. An appDaddyStudios project; "streamDaddy" is a working name.
+Chat games a streamer runs on their own stream, for Twitch chat and YouTube chat. An appDaddy Studios project; "streamDaddy" is a working name.
 
 | Game | How it plays |
 |---|---|
 | **Trapdoors** | Viewers type `!join`, the trapdoors open one by one, and the last one standing wins. |
 | **Rock paper scissors** | Chat votes `!rock`, `!paper` or `!scissors`: Twitch chat against YouTube chat, or one chat against you. |
+
+![A Trapdoors round with 8 players left: BeanCounter's trapdoor rattles, but SnackGoblin is the one who falls. 7 are left, and MoonYeti's trapdoor starts to rattle.](docs/trapdoors.gif)
+
+Trapdoors in the middle of a round. The players are fake chatters.
 
 It runs on the streamer's own computer only: no accounts of ours, no payments, no database, nothing deployed.
 
