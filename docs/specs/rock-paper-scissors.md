@@ -19,7 +19,9 @@ Fontez answered the open questions the same day. His answers are in [Decisions](
 
 **The condition on that:** votes stay private until the results are announced. Nothing streamDaddy puts on stream shows or hints at the split before the reveal. See [the rule](#votes-are-private-until-the-reveal).
 
-![The vote and the reveal](rock-paper-scissors-mockup.png)
+![The reveal on the full view: Twitch chat's purple hand shows paper, YouTube chat's red hand shows scissors. YouTube chat takes the point and it is 1 to 1. Under each hand is how that chat voted, and below that the clutch pick, WaffleBaron.](rock-paper-scissors-reveal.png)
+
+The real game in round 2 of a best of three, played with the local stand-ins for Twitch and YouTube. The names and votes are invented.
 
 ## What the platforms allow
 
@@ -155,7 +157,7 @@ Reveal time, the number of draw replays and the replay clock are fixed in code u
 - **"YouTube" or "YT" may never be part of the app's name** (18). "streamDaddy" is fine.
 - **Inside a Twitch Extension:** no Twitch name, branding or logo at all (19). No Extension is planned, so this does not apply.
 
-**Hands.** Our own drawn shapes, one set of three, filled with the side's colour and mirrored for the right side. The mockup tints system emoji only to show the idea. Emoji art belongs to Apple, Google or Microsoft and differs per computer, so the real pages must not use it.
+**Hands.** Our own drawn shapes, one set of three, filled with the side's colour and mirrored for the right side. Emoji art belongs to Apple, Google or Microsoft and differs per computer, so the pages must not use it.
 
 | Stage | Full view (1920×1080) | Small overlay (400×300) |
 |---|---|---|
