@@ -6,20 +6,20 @@
 
 <p align="center">
   <img src="https://img.shields.io/github/last-commit/fontezbrooks/streamDaddy?style=flat-square" alt="Last commit">
-  <img src="https://img.shields.io/github/license/fontezbrooks/streamDaddy?style=flat-square&amp;label=licence" alt="Licence: MIT">
+  <img src="https://img.shields.io/github/license/fontezbrooks/streamDaddy?style=flat-square&amp;label=licence&amp;color=blue" alt="Licence: MIT">
   <img src="https://img.shields.io/badge/runs%20on-your%20own%20computer-555?style=flat-square" alt="Runs on your own computer">
 </p>
 
 <p align="center">
-  <a href="#status">Status</a> •
-  <a href="#start">Start</a> •
-  <a href="#the-games">The games</a> •
-  <a href="#add-it-to-obs">Add it to OBS</a> •
-  <a href="#your-chats">Your chats</a> •
-  <a href="#what-has-not-been-run-live">Not run live yet</a> •
-  <a href="#how-it-is-built">How it is built</a> •
-  <a href="#tests">Tests</a> •
-  <a href="#docs">Docs</a> •
+  <a href="#status">Status</a>&nbsp;•
+  <a href="#start">Start</a>&nbsp;•
+  <a href="#the-games">The games</a>&nbsp;•
+  <a href="#add-it-to-obs">Add it to OBS</a>&nbsp;•
+  <a href="#your-chats">Your chats</a>&nbsp;•
+  <a href="#what-has-not-been-run-live">Not run live yet</a>&nbsp;•
+  <a href="#how-it-is-built">How it is built</a>&nbsp;•
+  <a href="#tests">Tests</a>&nbsp;•
+  <a href="#docs">Docs</a>&nbsp;•
   <a href="#licence">Licence</a>
 </p>
 
@@ -29,7 +29,7 @@
 
 **streamDaddy** runs chat games on the streamer's own computer only: no accounts of ours, no payments, no database, nothing deployed. Viewers play by typing in Twitch chat or YouTube chat. "streamDaddy" is a working name.
 
-<img src="docs/trapdoors.gif" alt="A Trapdoors round with 8 players left: BeanCounter's trapdoor rattles, but SnackGoblin is the one who falls. 7 are left, and MoonYeti's trapdoor starts to rattle.">
+<img src="docs/trapdoors.gif" width="100%" alt="A Trapdoors round with 8 players left: BeanCounter's trapdoor rattles, but SnackGoblin is the one who falls. 7 are left, and MoonYeti's trapdoor starts to rattle.">
 <p align="right"><sub>Trapdoors in the middle of a round. The players are fake chatters.</sub></p>
 
 </td></tr></table>
