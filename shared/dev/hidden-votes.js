@@ -1,5 +1,5 @@
 // A one-off test for the streamer's own channel: does Twitch keep !rock, !paper and !scissors
-// out of chat and still hand them to this app? The README says how to run it.
+// out of chat and still hand them to this app? docs/hidden-votes-test.md says how to run it.
 //
 //   npm run test-hidden-votes
 //
