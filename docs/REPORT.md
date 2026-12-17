@@ -69,11 +69,11 @@ With the real Twitch (about 10 minutes):
 
 Where each one stands (2026-12-14):
 
-- **A:** asked on [this card](https://app.todoist.com/app/task/6j9RXPJ2qVqr2GJW).
-- **B:** asked on [this card](https://app.todoist.com/app/task/6j9Rfj52XJWMffrW).
+- **A:** asked.
+- **B:** asked.
 - **C:** decided, option 1, as built.
 - **D:** decided, option 1, to be done before the game goes to other streamers.
-- **E:** asked on [this card](https://app.todoist.com/app/task/6j9Rfj7qhxj57Xf4).
+- **E:** asked.
 
 ### A. Who registers the Twitch application, and under which Twitch account?
 

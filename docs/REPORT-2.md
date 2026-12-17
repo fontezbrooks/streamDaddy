@@ -4,7 +4,7 @@ Rounds now run on timers. **Open round** starts a 1-minute join countdown, the r
 
 ## How long rounds take
 
-The pacing is unchanged: 30 seconds plus 3 seconds a player, at least 1 minute. The longest round set on the dashboard (5 minutes by default) is now the cap, where 3 minutes used to be.
+The pacing is unchanged: 30 seconds plus 3 seconds a player, at least 1 minute unless the longest round is set shorter. The longest round set on the dashboard (5 minutes by default) is now the cap, where 3 minutes used to be.
 
 | Players | Round length |
 |---|---|
