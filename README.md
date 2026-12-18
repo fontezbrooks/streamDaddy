@@ -40,7 +40,7 @@
 
 ## Start
 
-1. Install [Node.js](https://nodejs.org) 22.4 or newer, and [bun](https://bun.sh) 1.4 or newer (`bun upgrade` updates an older one).
+1. Install [Node.js](https://nodejs.org) 22.18 or newer, and [bun](https://bun.sh) 1.4 or newer (`bun upgrade` updates an older one).
 2. Get the code and start it:
 
    ```sh
@@ -160,12 +160,18 @@ games/
 ## Tests
 
 ```sh
-npm test                 # every test; needs no install and no build
+npm test                 # the tests of the game and the server; needs no install and no build
 bun run build            # the React pages, into dist/
-bun run check            # the type check
+bun run check            # the type check, and a test that nothing goes around it
+bun run test:pages       # the built pages in Google Chrome, and a real first start; needs the internet
+bun run verify           # all of these, one after the other
 npm run fake-twitch      # the game on port 4748 with a local stand-in for Twitch
 npm run fake-youtube     # the game on port 4749 with a local stand-in for YouTube
 ```
+
+GitHub runs the same on every pull request, on Node 22.18 and on Node 26. `npm test` fails when less of the code is covered than the limits in `package.json`.
+
+What the server sends and what the pages on stream look like is recorded in `shared/test/fixtures/`, and the tests compare with it. When a change is meant to show there, `shared/test/recorded.ts` says how to record again.
 
 The stand-ins print links that act as Twitch, YouTube and the viewers: approve a sign-in, type in chat, end the stream, cut the network. `USED=9950 npm run fake-youtube` starts with 9,950 units counted, to see the warning.
 

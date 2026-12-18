@@ -5,13 +5,15 @@
   "license": "MIT",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.4" },
+  "engines": { "node": ">=22.18" },
   "workspaces": ["shared", "games/*"],
   "scripts": {
     "start": "node shared/start.js",
-    "test": "node --test",
+    "test": "node --test --experimental-test-coverage --test-coverage-lines=96 --test-coverage-branches=92 --test-coverage-functions=91 \"shared/test/*.test.{js,ts}\" \"games/*/test/*.test.{js,ts}\"",
     "build": "vite build",
-    "check": "tsc",
+    "check": "tsc -p tsconfig.json && tsc -p tsconfig.node.json && node --test shared/test/checks/type-rules.test.ts",
+    "test:pages": "node --test \"shared/test/pages/*.test.ts\"",
+    "verify": "bun run check && bun run test && bun run build && bun run test:pages",
     "fake-twitch": "node shared/dev/fake-twitch.js",
     "fake-youtube": "node shared/dev/fake-youtube.js",
     "test-hidden-votes": "node shared/dev/hidden-votes.js"
@@ -21,9 +23,11 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@types/node": "26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "typescript": "^7.0.2",
+    "playwright-core": "1.66.1",
+    "typescript": "6.0.3",
     "vite": "^8.4.3"
   }
 }

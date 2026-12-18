@@ -1,17 +1,28 @@
 {
+  // The pages: what runs in a browser. Nothing of Node is known here, so a page that uses it does not pass.
   "compilerOptions": {
     "target": "ES2022",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "moduleResolution": "bundler",
     "jsx": "react-jsx",
-    "strict": true,
+    "types": ["vite/client"],
     "noEmit": true,
     "skipLibCheck": true,
+
+    "strict": true,
+    // Off until the pages are ported: "noUncheckedIndexedAccess" finds 13 places in them today.
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
+
+    // Until the last JavaScript of the pages is ported.
     "allowJs": true,
-    "checkJs": true,
-    "types": ["vite/client"]
+    "checkJs": true
   },
-  "include": ["shared/ui", "shared/home", "games/*/web", "vite.config.ts"],
+  "include": ["shared/ui", "shared/home", "games/*/web"],
   "exclude": ["**/dist"]
 }
