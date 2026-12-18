@@ -11,7 +11,6 @@ const MAX_LINES = 800;
 const STILL_JAVASCRIPT = [
   'games/rock-paper-scissors/test/privacy.test.js',
   'games/rock-paper-scissors/test/rps.test.js',
-  'games/rock-paper-scissors/test/view.test.js',
   'shared/test/adapters.test.js',
   'shared/test/server.test.js',
 ];
