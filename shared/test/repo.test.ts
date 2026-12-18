@@ -14,7 +14,6 @@ const STILL_JAVASCRIPT = [
   'games/rock-paper-scissors/test/view.test.js',
   'games/trapdoors/test/game.test.js',
   'shared/test/adapters.test.js',
-  'shared/test/hidden-votes.test.js',
   'shared/test/server.test.js',
 ];
 
