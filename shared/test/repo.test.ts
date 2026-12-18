@@ -20,7 +20,6 @@ const STILL_JAVASCRIPT = [
   'shared/test/server.test.js',
   'shared/test/traffic.test.js',
   'shared/test/twitch-auth.test.js',
-  'shared/test/words.test.js',
   'shared/test/youtube-link.test.js',
 ];
 

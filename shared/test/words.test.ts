@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { twitchLine, youtubeLine, realChatsLine } from '../ui/words.ts';
+import type { ChatState, TwitchSignIn } from '../types.ts';
 
-const chat = (platform, status, detail) => ({ platform, status, detail });
-const signIn = (status, login = null) => ({ status, login, message: '' });
+const chat = (platform: ChatState['platform'], status: ChatState['status'], detail?: string): ChatState => ({ platform, status, ...(detail && { detail }) });
+const signIn = (status: TwitchSignIn['status'], login: string | null = null): TwitchSignIn => ({ status, login, message: '' });
 
 test('Twitch is called connected only when its chat is being read, not when the sign-in alone is there', () => {
   assert.deepEqual(twitchLine(signIn('connected', 'sam'), chat('twitch', 'connected', '#sam')), { tone: 'ok', text: 'Connected. Reading the chat of #sam.' });
