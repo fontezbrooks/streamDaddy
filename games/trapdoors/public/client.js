@@ -109,10 +109,18 @@ const render = { full: renderFull, overlay: renderOverlay }[view];
 let shownGame = null;
 let bootId = null;
 
+// Asks first, because a reload that brings this same page again would never end.
+async function loadOtherPage() {
+  const answer = await fetch(location.href);
+  if (answer.ok && !(await answer.text()).includes('src="/client.js"')) location.reload();
+}
+
 function show(state) {
   // The Game setting changed. /full and /overlay are answered with the selected game's page, so load it.
   // Only on a change: if the other game's pages are not built, this page is served again and stays blank.
   if (shownGame && state.game !== shownGame) return location.reload();
+  // Changed before the first message: this page was loaded for Trapdoors, or the other game's pages are not built.
+  if (!shownGame && state.game !== 'trapdoors') loadOtherPage();
   shownGame = state.game;
   // The server was restarted and may have new pages. Every other page reloads then too.
   if (bootId && state.bootId !== bootId) return location.reload();
