@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSimulator } from '../adapters/simulator.ts';
-import { createTwitchAdapter, parseTwitchFrame } from '../adapters/twitch.js';
+import { createTwitchAdapter, parseTwitchFrame } from '../adapters/twitch.ts';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

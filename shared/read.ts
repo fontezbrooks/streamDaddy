@@ -13,6 +13,18 @@ export function at(value: unknown, ...path: Path): unknown {
   return found;
 }
 
+/** The text at this path, or undefined when there is none. */
+export function textAt(value: unknown, ...path: Path): string | undefined {
+  const found = at(value, ...path);
+  return typeof found === 'string' ? found : undefined;
+}
+
+/** The list at this path, or an empty one when there is none. */
+export function listAt(value: unknown, ...path: Path): readonly unknown[] {
+  const found = at(value, ...path);
+  return Array.isArray(found) ? found : [];
+}
+
 /** What a table of ours has under a name from outside, or undefined. It never finds what every object has, such as `constructor`. */
 export const entryOf = <Entry>(table: Readonly<Record<string, Entry>>, name: string): Entry | undefined => (Object.hasOwn(table, name) ? table[name] : undefined);
 

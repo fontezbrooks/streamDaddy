@@ -9,7 +9,7 @@ import { readFile, writeFile, rename, rm, chmod, mkdir, copyFile, access, consta
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fatal } from './adapters/twitch.js';
+import { FatalError } from './adapters/twitch.ts';
 
 const AUTH_URL = 'https://id.twitch.tv/oauth2';
 const SCOPE = 'user:read:chat';
@@ -194,14 +194,14 @@ export function createTwitchAuth({ clientId, manualToken, tokenFile: tokenLocati
 
   async function refresh() {
     const used = tokens;
-    if (!used) throw fatal(MESSAGES.notConnected);
+    if (!used) throw new FatalError(MESSAGES.notConnected);
     const reply = await post('token', { client_id: clientId, grant_type: 'refresh_token', refresh_token: used.refreshToken });
-    if (tokens !== used) throw fatal(MESSAGES.notConnected); // disconnected while we waited
+    if (tokens !== used) throw new FatalError(MESSAGES.notConnected); // disconnected while we waited
     if (reply.network) throw new Error(MESSAGES.offline);
     if (reply.status === 400 || reply.status === 401) {
       const message = now() - used.savedAt >= REFRESH_TOKEN_LIFE_MS ? MESSAGES.expired : MESSAGES.revoked;
       await forget(message);
-      throw fatal(message);
+      throw new FatalError(message);
     }
     if (!reply.ok || !validPair(reply.body)) throw new Error(MESSAGES.unexpected);
     const wasSaved = await keep(reply.body);

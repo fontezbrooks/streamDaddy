@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createApp, SETTINGS_FILE, OLD_TWITCH_TOKEN_FILE } from '../server.js';
 import { startFakeTwitch } from '../dev/fake-twitch.js';
 import { createTwitchAuth } from '../twitch-auth.js';
-import { createTwitchAdapter } from '../adapters/twitch.js';
+import { createTwitchAdapter } from '../adapters/twitch.ts';
 import { createYouTubeAdapter, LAST_WAIT_SECONDS } from '../adapters/youtube.js';
 import { startFakeYouTube, typingInto } from '../dev/fake-youtube.js';
 

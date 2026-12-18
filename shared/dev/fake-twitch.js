@@ -227,7 +227,7 @@ if (import.meta.main) {
   const { prepare } = await import('../prepare.js');
   const { createApp } = await import('../server.js');
   const { createTwitchAuth } = await import('../twitch-auth.js');
-  const { createTwitchAdapter } = await import('../adapters/twitch.js');
+  const { createTwitchAdapter } = await import('../adapters/twitch.ts');
   prepare();
   const fake = await startFakeTwitch();
   const deps = { fetch: fake.fetch, WebSocket: fake.WebSocket };

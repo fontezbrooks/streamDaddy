@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startFakeTwitch } from '../dev/fake-twitch.js';
 import { createTwitchAuth } from '../twitch-auth.js';
-import { createTwitchAdapter } from '../adapters/twitch.js';
+import { createTwitchAdapter } from '../adapters/twitch.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));

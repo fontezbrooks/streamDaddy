@@ -1,4 +1,5 @@
-/** @import { ChatAdapter, ChatMessage } from './simulator.ts' */
+import { at, expected, listAt, textAt } from '../read.ts';
+import type { Answer, ChatAdapter, ChatMessage, ChatStatus, Fetch, RequestOptions, Socket, SocketClass } from '../types.ts';
 
 // Twitch's preferred way to read chat: EventSub over WebSocket with a user
 // access token that has the user:read:chat scope.
@@ -18,49 +19,64 @@ const REAUTH_GAP_MS = 10 * 60 * 1000;
 const UNREACHABLE = 'Could not reach Twitch. Trying again.';
 
 /** An error that retrying cannot fix: the streamer has to do something. */
-export const fatal = (message) => Object.assign(new Error(message), { fatal: true });
-
-/**
- * Turn one EventSub WebSocket frame into a chat message, or null if it is not one.
- * @param {any} frame parsed JSON frame
- * @returns {ChatMessage | null}
- */
-export function parseTwitchFrame(frame) {
-  if (frame?.metadata?.message_type !== 'notification' || frame.metadata.subscription_type !== CHAT_EVENT) return null;
-  const event = frame.payload?.event;
-  if (!event?.chatter_user_id || typeof event.message?.text !== 'string') return null;
-  return {
-    platform: 'twitch',
-    userId: String(event.chatter_user_id),
-    displayName: String(event.chatter_user_name || event.chatter_user_login || ''),
-    text: event.message.text,
-  };
+export class FatalError extends Error {
+  readonly fatal = true;
 }
 
 /**
- * @typedef {{get: () => string | null, refresh?: () => Promise<void>, identified?: (who: {login: string}) => void}} TokenSource
- *   refresh is missing for a pasted token, which cannot be renewed.
- * @param {{accessToken?: string, tokens?: TokenSource, channel?: string}} config channel is a login name; defaults to the token's own channel
- * @param {{fetch?: typeof fetch, WebSocket?: typeof WebSocket, now?: () => number}} [deps] replaceable for tests
- * @returns {ChatAdapter}
+ * Turn one EventSub WebSocket frame into a chat message, or null if it is not one.
+ * @param frame parsed JSON frame
  */
-export function createTwitchAdapter({ accessToken, channel, tokens = { get: () => accessToken } }, deps = {}) {
-  const fetchFn = deps.fetch ?? globalThis.fetch;
-  const Socket = deps.WebSocket ?? globalThis.WebSocket;
+export function parseTwitchFrame(frame: unknown): ChatMessage | null {
+  if (at(frame, 'metadata', 'message_type') !== 'notification' || at(frame, 'metadata', 'subscription_type') !== CHAT_EVENT) return null;
+  const event = at(frame, 'payload', 'event');
+  const userId = at(event, 'chatter_user_id');
+  const text = at(event, 'message', 'text');
+  if (!userId || typeof text !== 'string') return null;
+  return {
+    platform: 'twitch',
+    userId: String(userId),
+    displayName: String(at(event, 'chatter_user_name') || at(event, 'chatter_user_login') || ''),
+    text,
+  };
+}
+
+export interface TokenSource {
+  get(): string | null;
+  /** Missing for a pasted token, which cannot be renewed. */
+  refresh?(): Promise<void>;
+  identified?(who: { login: string }): void;
+}
+export interface TwitchConfig {
+  accessToken?: string;
+  tokens?: TokenSource;
+  /** A login name; defaults to the token's own channel. */
+  channel?: string;
+}
+/** Replaceable for tests. */
+export interface TwitchDeps { fetch?: Fetch; WebSocket?: SocketClass; now?: () => number }
+/** Whose token it is, and the channel whose chat is read. */
+interface Identity { clientId: string; userId: string; broadcasterId: string; login: string }
+
+export function createTwitchAdapter({ accessToken, channel, tokens = { get: () => accessToken ?? null } }: TwitchConfig, deps: TwitchDeps = {}): ChatAdapter {
+  const fetchFn: Fetch = deps.fetch ?? globalThis.fetch;
+  const Socket: SocketClass = deps.WebSocket ?? globalThis.WebSocket;
   const now = deps.now ?? Date.now;
-  const retired = new WeakSet();
-  let onMessage = () => {};
-  let onStatus = () => {};
-  let identity = null;
-  let current = null;
+  const retired = new WeakSet<Socket>();
+  let onMessage: (message: ChatMessage) => void = () => {};
+  let onStatus: (status: ChatStatus) => void = () => {};
+  let identity: Identity | null = null;
+  let current: Socket | null = null;
   let stopped = true;
   let attempts = 0;
   let run = 0; // each start() gets a number, so work left over from an earlier start gives up
   let lastReauth = -Infinity;
   let keepaliveMs = 0;
-  let keepaliveTimer, retryTimer, validateTimer;
+  let keepaliveTimer: NodeJS.Timeout | undefined, retryTimer: NodeJS.Timeout | undefined, validateTimer: NodeJS.Timeout | undefined;
 
-  const fail = (detail) => {
+  /** Set before a connection is opened, so everything that comes over one can rely on it. */
+  const signedInAs = (): Identity => expected(identity, 'a checked sign-in');
+  const fail = (detail: string): void => {
     if (stopped) return;
     stopped = true;
     clearTimers();
@@ -68,69 +84,70 @@ export function createTwitchAdapter({ accessToken, channel, tokens = { get: () =
     onStatus({ status: 'error', detail });
   };
 
-  function clearTimers() {
+  function clearTimers(): void {
     clearTimeout(keepaliveTimer);
     clearTimeout(retryTimer);
     clearInterval(validateTimer);
   }
 
-  function retire(socket) {
+  function retire(socket: Socket | null): void {
     if (!socket) return;
     retired.add(socket);
     socket.close();
   }
 
   // Twitch says to react to 401: renew the token once and send the request again.
-  async function call(request) {
+  async function call(request: (token: string | null) => Promise<Answer>): Promise<Answer> {
     const response = await request(tokens.get());
     if (response.status !== 401 || !tokens.refresh) return response;
     await tokens.refresh();
     return request(tokens.get());
   }
 
-  const helix = (clientId, path, init = {}) => call((token) => fetchFn(`${HELIX_URL}/${path}`, {
+  const helix = (clientId: string, path: string, init: RequestOptions = {}): Promise<Answer> => call((token) => fetchFn(`${HELIX_URL}/${path}`, {
     ...init,
     headers: { ...init.headers, Authorization: `Bearer ${token}`, 'Client-Id': clientId },
   }));
 
-  // Twitch requires this check at start and every hour. Throws fatal() when the
+  // Twitch requires this check at start and every hour. Throws a FatalError when the
   // streamer must act, and a plain error when trying again later may work.
-  async function identify() {
+  async function identify(): Promise<Identity> {
     const response = await call((token) => fetchFn(VALIDATE_URL, { headers: { Authorization: `OAuth ${token}` } }));
-    if (response.status === 401) throw fatal('Twitch rejected the access token (expired or invalid).');
+    if (response.status === 401) throw new FatalError('Twitch rejected the access token (expired or invalid).');
     if (!response.ok) throw new Error(`validate answered HTTP ${response.status}`);
     const token = await response.json();
-    if (!token.scopes?.includes(CHAT_SCOPE)) throw fatal(`The access token is missing the ${CHAT_SCOPE} scope.`);
-    if (tokens.refresh && token.expires_in < REFRESH_AHEAD_S) await tokens.refresh();
-    tokens.identified?.({ login: token.login });
-    const clientId = token.client_id;
+    if (!listAt(token, 'scopes').includes(CHAT_SCOPE)) throw new FatalError(`The access token is missing the ${CHAT_SCOPE} scope.`);
+    if (tokens.refresh && Number(at(token, 'expires_in')) < REFRESH_AHEAD_S) await tokens.refresh();
+    const told = (field: string): string => expected(textAt(token, field), `${field} in the answer`);
+    const [clientId, userId, login] = [told('client_id'), told('user_id'), told('login')];
+    tokens.identified?.({ login });
     const wanted = channel?.trim().toLowerCase().replace(/^#/, '');
-    if (!wanted || wanted === token.login) return { clientId, userId: token.user_id, broadcasterId: token.user_id, login: token.login };
+    if (!wanted || wanted === login) return { clientId, userId, broadcasterId: userId, login };
 
     const lookup = await helix(clientId, `users?login=${encodeURIComponent(wanted)}`);
     if (lookup.status >= 500) throw new Error(`users answered HTTP ${lookup.status}`);
-    const found = lookup.ok ? (await lookup.json()).data?.[0] : null;
-    if (!found) throw fatal(`Twitch channel "${wanted}" was not found.`);
-    return { clientId, userId: token.user_id, broadcasterId: found.id, login: wanted };
+    const broadcasterId = lookup.ok ? textAt(await lookup.json(), 'data', 0, 'id') : undefined;
+    if (!broadcasterId) throw new FatalError(`Twitch channel "${wanted}" was not found.`);
+    return { clientId, userId, broadcasterId, login: wanted };
   }
 
-  async function subscribe(sessionId) {
-    const response = await helix(identity.clientId, 'eventsub/subscriptions', {
+  async function subscribe({ clientId, broadcasterId, userId }: Identity, sessionId: string): Promise<void> {
+    const response = await helix(clientId, 'eventsub/subscriptions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         type: CHAT_EVENT,
         version: '1',
-        condition: { broadcaster_user_id: identity.broadcasterId, user_id: identity.userId },
+        condition: { broadcaster_user_id: broadcasterId, user_id: userId },
         transport: { method: 'websocket', session_id: sessionId },
       }),
     });
     if (response.status >= 500) throw new Error(`subscribe answered HTTP ${response.status}`);
-    if (!response.ok) throw fatal(`Twitch refused the chat subscription (HTTP ${response.status}).`);
+    if (!response.ok) throw new FatalError(`Twitch refused the chat subscription (HTTP ${response.status}).`);
   }
 
   // Check the sign-in, then open the chat connection. Also the retry step.
-  async function begin(mine) {
+  async function begin(mine: number): Promise<void> {
     try {
       identity = await identify();
     } catch (error) {
@@ -140,14 +157,14 @@ export function createTwitchAdapter({ accessToken, channel, tokens = { get: () =
     if (mine === run && !stopped) connect(EVENTSUB_URL, false);
   }
 
-  function recover(error) {
-    if (error.fatal) return fail(error.message);
+  function recover(error: unknown): void {
+    if (error instanceof FatalError) return fail(error.message);
     retire(current);
     current = null;
     scheduleRetry(UNREACHABLE);
   }
 
-  function armKeepalive() {
+  function armKeepalive(): void {
     clearTimeout(keepaliveTimer);
     if (!keepaliveMs || stopped) return;
     keepaliveTimer = setTimeout(() => {
@@ -158,7 +175,7 @@ export function createTwitchAdapter({ accessToken, channel, tokens = { get: () =
     keepaliveTimer.unref?.();
   }
 
-  function scheduleRetry(detail = 'connection lost, retrying') {
+  function scheduleRetry(detail = 'connection lost, retrying'): void {
     if (stopped) return;
     onStatus({ status: 'connecting', detail });
     const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** attempts++);
@@ -168,12 +185,12 @@ export function createTwitchAdapter({ accessToken, channel, tokens = { get: () =
     retryTimer.unref?.();
   }
 
-  /** @param {boolean} carriesSubscriptions true when Twitch told us to move to this URL */
-  function connect(url, carriesSubscriptions) {
+  /** @param carriesSubscriptions true when Twitch told us to move to this URL */
+  function connect(url: string, carriesSubscriptions: boolean): void {
     const socket = new Socket(url);
     socket.onmessage = (message) => {
-      let frame;
-      try { frame = JSON.parse(message.data); } catch { return; }
+      let frame: unknown;
+      try { frame = JSON.parse(String(message.data)); } catch { return; }
       handle(socket, frame, carriesSubscriptions).catch(recover);
     };
     socket.onclose = () => {
@@ -184,21 +201,22 @@ export function createTwitchAdapter({ accessToken, channel, tokens = { get: () =
     socket.onerror = () => {}; // a close event follows; that is where we retry
   }
 
-  async function handle(socket, frame, carriesSubscriptions) {
+  async function handle(socket: Socket, frame: unknown, carriesSubscriptions: boolean): Promise<void> {
     if (stopped || retired.has(socket)) return;
-    const type = frame?.metadata?.message_type;
+    const type = at(frame, 'metadata', 'message_type');
     if (type === 'session_welcome') {
       const previous = current;
       current = socket;
       if (previous && previous !== socket) retire(previous);
-      keepaliveMs = (frame.payload.session.keepalive_timeout_seconds ?? 10) * 1000 + KEEPALIVE_GRACE_MS;
-      if (!carriesSubscriptions) await subscribe(frame.payload.session.id);
+      const sessionId = expected(textAt(frame, 'payload', 'session', 'id'), 'a session in the welcome');
+      keepaliveMs = Number(at(frame, 'payload', 'session', 'keepalive_timeout_seconds') ?? 10) * 1000 + KEEPALIVE_GRACE_MS;
+      if (!carriesSubscriptions) await subscribe(signedInAs(), sessionId);
       attempts = 0;
-      onStatus({ status: 'connected', detail: `#${identity.login}` });
+      onStatus({ status: 'connected', detail: `#${signedInAs().login}` });
     } else if (type === 'session_reconnect') {
-      connect(frame.payload.session.reconnect_url, true);
+      connect(expected(textAt(frame, 'payload', 'session', 'reconnect_url'), 'an address to move to'), true);
     } else if (type === 'revocation') {
-      const reason = frame.payload?.subscription?.status ?? 'unknown reason';
+      const reason = textAt(frame, 'payload', 'subscription', 'status') ?? 'unknown reason';
       const canRecheck = reason === 'authorization_revoked' && tokens.refresh && now() - lastReauth > REAUTH_GAP_MS;
       if (!canRecheck) return fail(`Twitch revoked the chat subscription (${reason}).`);
       // The token behind the subscription is gone. If the sign-in can still be renewed,
@@ -226,7 +244,7 @@ export function createTwitchAdapter({ accessToken, channel, tokens = { get: () =
       onStatus({ status: 'connecting' });
       // Hourly, as Twitch requires. A check that cannot reach Twitch is left for the next
       // hour: the chat connection has its own retry and reports its own trouble.
-      validateTimer = setInterval(() => identify().then((checked) => { identity = checked; }, (error) => { if (error.fatal) fail(error.message); }), VALIDATE_EVERY_MS);
+      validateTimer = setInterval(() => identify().then((checked) => { identity = checked; }, (error: unknown) => { if (error instanceof FatalError) fail(error.message); }), VALIDATE_EVERY_MS);
       validateTimer.unref?.();
       await begin(mine);
     },
