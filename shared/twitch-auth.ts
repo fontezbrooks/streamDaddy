@@ -9,7 +9,9 @@ import { readFile, writeFile, rename, rm, chmod, mkdir, copyFile, access, consta
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fatal } from './adapters/twitch.js';
+import { FatalError, type TokenSource } from './adapters/twitch.ts';
+import { at } from './read.ts';
+import type { Fetch, Outcome, SignInCode, TwitchSignIn } from './types.ts';
 
 const AUTH_URL = 'https://id.twitch.tv/oauth2';
 const SCOPE = 'user:read:chat';
@@ -22,28 +24,25 @@ const PRIVATE_MODE = 0o600;
 const PRIVATE_DIR_MODE = 0o700;
 const APP_FOLDER = 'streamDaddy';
 
-/**
- * The user's own settings folder for this app. Other accounts on the computer cannot read it.
- * @param {{platform?: string, env?: Record<string, string | undefined>, home?: string}} [where] replaceable for tests
- * @returns {string}
- */
-export function userSettingsDir({ platform = process.platform, env = process.env, home = homedir() } = {}) {
+/** Replaceable for tests. */
+interface Computer { platform?: string; env?: Readonly<Record<string, string | undefined>>; home?: string }
+
+/** The user's own settings folder for this app. Other accounts on the computer cannot read it. */
+export function userSettingsDir({ platform = process.platform, env = process.env, home = homedir() }: Computer = {}): string {
   if (platform === 'win32') return join(env.APPDATA || join(home, 'AppData', 'Roaming'), APP_FOLDER);
   if (platform === 'darwin') return join(home, 'Library', 'Application Support', APP_FOLDER);
   return join(env.XDG_CONFIG_HOME || join(home, '.config'), APP_FOLDER);
 }
 
-const exists = (file) => access(file).then(() => true, () => false);
+const exists = (file: string): Promise<boolean> => access(file).then(() => true, () => false);
 
 /**
  * Carry a sign-in saved by an older version over to its new place. The old
  * file is removed only once the new one is in place, and a sign-in already in
  * the new place is never overwritten.
- * @param {string} oldFile
- * @param {string} newFile
- * @returns {Promise<string>} the file to use: newFile, or oldFile if the new place cannot be written
+ * @returns the file to use: newFile, or oldFile if the new place cannot be written
  */
-export async function moveSavedSignIn(oldFile, newFile) {
+export async function moveSavedSignIn(oldFile: string, newFile: string): Promise<string> {
   try {
     await mkdir(dirname(newFile), { recursive: true, mode: PRIVATE_DIR_MODE });
     if (await exists(newFile) || !await exists(oldFile)) return newFile;
@@ -77,52 +76,72 @@ const MESSAGES = {
   notConnected: 'Twitch is not connected.',
 };
 
-const isText = (value) => typeof value === 'string' && value.length > 0;
-const isHttps = (value) => { try { return new URL(value).protocol === 'https:'; } catch { return false; } };
-const defaultSleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms).unref(); });
+const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+const isHttps = (value: string): boolean => { try { return new URL(value).protocol === 'https:'; } catch { return false; } };
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms).unref(); });
 
-/**
- * @typedef {{status: 'unconfigured' | 'manual' | 'idle' | 'pending' | 'connected', login: string | null, message: string}} TwitchAuthState
- * @typedef {{ok: true, data?: {userCode: string, verificationUri: string, expiresAt: number}} | {ok: false, error: string}} AuthResult
- *
- * @param {{clientId?: string, manualToken?: string, tokenFile: string | URL}} config manualToken set means TWITCH_ACCESS_TOKEN is in charge
- * @param {{fetch?: typeof fetch, sleep?: (ms: number) => Promise<void>, now?: () => number}} [deps] replaceable for tests
- */
-export function createTwitchAuth({ clientId, manualToken, tokenFile: tokenLocation }, deps = {}) {
+interface TokenPair { accessToken: string; refreshToken: string }
+interface Tokens extends TokenPair { savedAt: number }
+/** What Twitch answered. `network`: it could not be reached or is unwell. */
+type Reply = { network: true } | { network: false; ok: boolean; status: number; body: unknown };
+
+/** The tokens in an answer, or null unless both are there. */
+function pairIn(body: unknown): TokenPair | null {
+  const [accessToken, refreshToken] = [at(body, 'access_token'), at(body, 'refresh_token')];
+  return isText(accessToken) && isText(refreshToken) ? { accessToken, refreshToken } : null;
+}
+
+export interface TwitchAuthConfig {
+  clientId?: string;
+  /** Set means TWITCH_ACCESS_TOKEN is in charge. */
+  manualToken?: string;
+  tokenFile: string | URL;
+}
+/** Replaceable for tests. */
+export interface TwitchAuthDeps { fetch?: Fetch; sleep?: (ms: number) => Promise<void>; now?: () => number }
+export interface TwitchAuth {
+  readonly state: TwitchSignIn;
+  onChange(listener: (state: TwitchSignIn) => void): void;
+  load(): Promise<void>;
+  connect(): Promise<Outcome<SignInCode>>;
+  disconnect(): Promise<Outcome>;
+  readonly tokens: Required<TokenSource>;
+}
+
+export function createTwitchAuth({ clientId = '', manualToken, tokenFile: tokenLocation }: TwitchAuthConfig, deps: TwitchAuthDeps = {}): TwitchAuth {
   const tokenFile = tokenLocation instanceof URL ? fileURLToPath(tokenLocation) : tokenLocation;
-  const fetchFn = deps.fetch ?? globalThis.fetch;
+  const fetchFn: Fetch = deps.fetch ?? globalThis.fetch;
   const sleep = deps.sleep ?? defaultSleep;
   const now = deps.now ?? Date.now;
   const fixed = manualToken ? 'manual' : clientId ? null : 'unconfigured';
-  const listeners = [];
-  /** @type {TwitchAuthState} */
-  let state = { status: fixed ?? 'idle', login: null, message: fixed ? MESSAGES[fixed] : '' };
-  let tokens = null; // { accessToken, refreshToken, savedAt }: what get() hands out
-  let newest = null; // what the file should hold; set before `tokens` during a refresh
-  let pending = null; // { userCode, verificationUri, expiresAt }
+  const listeners: ((state: TwitchSignIn) => void)[] = [];
+  let state: TwitchSignIn = { status: fixed ?? 'idle', login: null, message: fixed ? MESSAGES[fixed] : '' };
+  let tokens: Tokens | null = null; // what get() hands out
+  let newest: Tokens | null = null; // what the file should hold; set before `tokens` during a refresh
+  let pending: SignInCode | null = null;
   let attempt = 0; // bumping this stops a running poll loop
-  let starting = null;
-  let refreshing = null;
-  let writes = Promise.resolve();
+  let starting: Promise<Outcome<SignInCode>> | null = null;
+  let refreshing: Promise<void> | null = null;
+  let writes = Promise.resolve(true);
 
-  const setState = (change) => {
+  const setState = (change: Partial<TwitchSignIn>): void => {
     state = { ...state, ...change };
     for (const listener of listeners) listener(state);
   };
 
   // Answers { network: true } when Twitch could not be reached or is unwell; never throws.
-  async function post(path, params) {
+  async function post(path: string, params: Record<string, string>): Promise<Reply> {
     try {
       const response = await fetchFn(`${AUTH_URL}/${path}`, { method: 'POST', body: new URLSearchParams(params) });
       const body = await response.json().catch(() => ({}));
-      return { ok: response.ok, status: response.status, body: body ?? {}, network: response.status >= 500 };
+      return response.status >= 500 ? { network: true } : { network: false, ok: response.ok, status: response.status, body };
     } catch {
       return { network: true };
     }
   }
 
   // Atomic: write a private temporary file, then rename it over the real one.
-  async function write(data) {
+  async function write(data: Tokens & { clientId: string; login: string | null }): Promise<void> {
     const temporary = `${tokenFile}.tmp`;
     await rm(temporary, { force: true });
     await writeFile(temporary, JSON.stringify(data), { mode: PRIVATE_MODE, flag: 'wx' });
@@ -130,7 +149,7 @@ export function createTwitchAuth({ clientId, manualToken, tokenFile: tokenLocati
   }
 
   // One write at a time, always of the newest tokens. Resolves false if the disk refused.
-  function persist(next = newest) {
+  function persist(next = newest): Promise<boolean> {
     newest = next;
     writes = writes
       .then(() => (newest ? write({ clientId, ...newest, login: state.login }) : rm(tokenFile, { force: true })))
@@ -138,14 +157,14 @@ export function createTwitchAuth({ clientId, manualToken, tokenFile: tokenLocati
     return writes;
   }
 
-  async function keep(reply) {
-    const next = { accessToken: reply.access_token, refreshToken: reply.refresh_token, savedAt: now() };
+  async function keep(pair: TokenPair): Promise<boolean> {
+    const next = { ...pair, savedAt: now() };
     const wasSaved = await persist(next); // on disk first, then in use
     tokens = next;
     return wasSaved;
   }
 
-  async function forget(message) {
+  async function forget(message: string): Promise<void> {
     attempt++;
     tokens = null;
     pending = null;
@@ -153,38 +172,38 @@ export function createTwitchAuth({ clientId, manualToken, tokenFile: tokenLocati
     setState({ status: 'idle', login: null, message });
   }
 
-  const validPair = (body) => isText(body.access_token) && isText(body.refresh_token);
-
-  async function begin() {
+  async function begin(): Promise<Outcome<SignInCode>> {
     const reply = await post('device', { client_id: clientId, scopes: SCOPE });
     if (reply.network) return { ok: false, error: MESSAGES.offline };
     if (!reply.ok) return { ok: false, error: MESSAGES.badClient };
-    const { device_code: deviceCode, user_code: userCode, verification_uri: verificationUri } = reply.body;
-    if (!isText(deviceCode) || !isText(userCode) || !isHttps(verificationUri)) return { ok: false, error: MESSAGES.unexpected };
-    pending = { userCode, verificationUri, expiresAt: now() + (Number(reply.body.expires_in) || DEFAULT_CODE_LIFE_S) * 1000 };
+    const [deviceCode, userCode, verificationUri] = [at(reply.body, 'device_code'), at(reply.body, 'user_code'), at(reply.body, 'verification_uri')];
+    if (!isText(deviceCode) || !isText(userCode) || !isText(verificationUri) || !isHttps(verificationUri)) return { ok: false, error: MESSAGES.unexpected };
+    const code = { userCode, verificationUri, expiresAt: now() + (Number(at(reply.body, 'expires_in')) || DEFAULT_CODE_LIFE_S) * 1000 };
+    pending = code;
     setState({ status: 'pending', login: null, message: '' });
-    poll(++attempt, deviceCode, Number(reply.body.interval) || DEFAULT_POLL_S)
+    poll(++attempt, deviceCode, code.expiresAt, Number(at(reply.body, 'interval')) || DEFAULT_POLL_S)
       .catch(() => forget(MESSAGES.unexpected));
-    return { ok: true, data: pending };
+    return { ok: true, data: code };
   }
 
-  async function poll(mine, deviceCode, seconds) {
+  async function poll(mine: number, deviceCode: string, expiresAt: number, seconds: number): Promise<void> {
     for (;;) {
       await sleep(seconds * 1000);
       if (mine !== attempt) return;
-      if (now() >= pending.expiresAt) return forget(MESSAGES.codeExpired);
+      if (now() >= expiresAt) return forget(MESSAGES.codeExpired);
       const reply = await post('token', { client_id: clientId, scopes: SCOPE, device_code: deviceCode, grant_type: DEVICE_GRANT });
       if (mine !== attempt) return;
       if (reply.network) { setState({ message: MESSAGES.retrying }); continue; }
       if (reply.ok) {
-        if (!validPair(reply.body)) return forget(MESSAGES.unexpected);
-        const wasSaved = await keep(reply.body);
+        const pair = pairIn(reply.body);
+        if (!pair) return forget(MESSAGES.unexpected);
+        const wasSaved = await keep(pair);
         pending = null;
         return setState({ status: 'connected', login: null, message: wasSaved ? '' : MESSAGES.notSaved });
       }
       // Twitch documents "authorization_pending" and "invalid device code". The rest are the
       // OAuth standard's names, accepted in case Twitch uses them.
-      const why = String(reply.body.message ?? '').toLowerCase();
+      const why = String(at(reply.body, 'message') ?? '').toLowerCase();
       if (why === 'authorization_pending') { if (state.message) setState({ message: '' }); continue; }
       if (why === 'slow_down') { seconds += SLOW_DOWN_S; continue; }
       if (why.includes('denied')) return forget(MESSAGES.refused);
@@ -192,47 +211,45 @@ export function createTwitchAuth({ clientId, manualToken, tokenFile: tokenLocati
     }
   }
 
-  async function refresh() {
+  async function refresh(): Promise<void> {
     const used = tokens;
-    if (!used) throw fatal(MESSAGES.notConnected);
+    if (!used) throw new FatalError(MESSAGES.notConnected);
     const reply = await post('token', { client_id: clientId, grant_type: 'refresh_token', refresh_token: used.refreshToken });
-    if (tokens !== used) throw fatal(MESSAGES.notConnected); // disconnected while we waited
+    if (tokens !== used) throw new FatalError(MESSAGES.notConnected); // disconnected while we waited
     if (reply.network) throw new Error(MESSAGES.offline);
     if (reply.status === 400 || reply.status === 401) {
       const message = now() - used.savedAt >= REFRESH_TOKEN_LIFE_MS ? MESSAGES.expired : MESSAGES.revoked;
       await forget(message);
-      throw fatal(message);
+      throw new FatalError(message);
     }
-    if (!reply.ok || !validPair(reply.body)) throw new Error(MESSAGES.unexpected);
-    const wasSaved = await keep(reply.body);
+    const pair = reply.ok ? pairIn(reply.body) : null;
+    if (!pair) throw new Error(MESSAGES.unexpected);
+    const wasSaved = await keep(pair);
     if (!wasSaved) setState({ message: MESSAGES.notSaved });
   }
 
   return {
     get state() { return state; },
-    /** @param {(state: TwitchAuthState) => void} listener */
     onChange(listener) { listeners.push(listener); },
 
     /** Pick up a sign-in saved by an earlier run. */
     async load() {
       if (fixed) return;
-      let file;
+      let file: unknown;
       try {
         file = JSON.parse(await readFile(tokenFile, 'utf8'));
       } catch (error) {
-        if (error.code !== 'ENOENT') setState({ message: MESSAGES.unreadable });
+        if (at(error, 'code') !== 'ENOENT') setState({ message: MESSAGES.unreadable });
         return;
       }
-      if (file?.clientId !== clientId || !isText(file.accessToken) || !isText(file.refreshToken)) return;
+      const [accessToken, refreshToken, login] = [at(file, 'accessToken'), at(file, 'refreshToken'), at(file, 'login')];
+      if (at(file, 'clientId') !== clientId || !isText(accessToken) || !isText(refreshToken)) return;
       await chmod(tokenFile, PRIVATE_MODE).catch(() => {}); // tighten a file someone loosened; not possible on Windows
-      tokens = newest = { accessToken: file.accessToken, refreshToken: file.refreshToken, savedAt: Number(file.savedAt) || 0 };
-      setState({ status: 'connected', login: isText(file.login) ? file.login : null, message: '' });
+      tokens = newest = { accessToken, refreshToken, savedAt: Number(at(file, 'savedAt')) || 0 };
+      setState({ status: 'connected', login: isText(login) ? login : null, message: '' });
     },
 
-    /**
-     * Start the sign-in, or hand back the code already waiting.
-     * @returns {Promise<AuthResult>}
-     */
+    /** Start the sign-in, or hand back the code already waiting. */
     connect() {
       if (fixed) return Promise.resolve({ ok: false, error: MESSAGES[fixed] });
       if (state.status === 'connected') return Promise.resolve({ ok: false, error: MESSAGES.alreadyConnected });
@@ -241,10 +258,7 @@ export function createTwitchAuth({ clientId, manualToken, tokenFile: tokenLocati
       return starting;
     },
 
-    /**
-     * Sign out, or cancel a sign-in that is waiting.
-     * @returns {Promise<AuthResult>}
-     */
+    /** Sign out, or cancel a sign-in that is waiting. */
     async disconnect() {
       if (fixed) return { ok: false, error: MESSAGES[fixed] };
       const old = tokens;

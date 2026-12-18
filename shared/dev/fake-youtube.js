@@ -185,9 +185,9 @@ if (import.meta.main) {
   const { mkdtempSync, writeFileSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
-  const { prepare } = await import('../prepare.js');
+  const { prepare } = await import('../prepare.ts');
   const { createApp } = await import('../server.js');
-  const { createYouTubeAdapter, quotaDay } = await import('../adapters/youtube.js');
+  const { createYouTubeAdapter, quotaDay } = await import('../adapters/youtube.ts');
   prepare();
   const fake = await startFakeYouTube({ pollingIntervalMillis: 5_000 });
   // USED=9950 starts the day's count of quota units there, to see the warning.

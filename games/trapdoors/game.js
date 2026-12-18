@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
-import { createRng, shuffle } from '../../shared/rng.js';
-import { sanitizeName, isChatMessage, settingsChecker, whole, refuse, OK, MAX_TEXT_LENGTH, MAX_ID_LENGTH } from '../../shared/rules.js';
+import { createRng, shuffle } from '../../shared/rng.ts';
+import { sanitizeName, isChatMessage, settingsChecker, whole, refuse, OK, MAX_TEXT_LENGTH, MAX_ID_LENGTH } from '../../shared/rules.ts';
 
 export { sanitizeName };
 
@@ -20,7 +20,7 @@ const MIN_PLAYERS = 2;
 const JOIN_COMMAND = /^!join(\s|$)/i;
 
 /**
- * @typedef {import('../../shared/rules.js').ChatMessage} ChatMessage
+ * @typedef {import('../../shared/types.ts').ChatMessage} ChatMessage
  * @typedef {{at: number, type: 'drop' | 'wobble', playerId: string}} RoundEvent
  */
 

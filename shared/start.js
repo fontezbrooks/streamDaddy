@@ -1,5 +1,5 @@
 // What `bun run start` and `npm start` run: get the pages ready, then start the game.
-import { prepare } from './prepare.js';
+import { prepare } from './prepare.ts';
 import { main } from './server.js';
 
 try {

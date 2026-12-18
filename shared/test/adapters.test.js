@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSimulator } from '../adapters/simulator.js';
-import { createTwitchAdapter, parseTwitchFrame } from '../adapters/twitch.js';
+import { createSimulator } from '../adapters/simulator.ts';
+import { createTwitchAdapter, parseTwitchFrame } from '../adapters/twitch.ts';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createYouTubeAdapter, parseYouTubeItem, unitsFor, quotaDay, quotaHours, LAST_WAIT_SECONDS } from '../adapters/youtube.js';
+import { createYouTubeAdapter, parseYouTubeItem, unitsFor, quotaDay, quotaHours, LAST_WAIT_SECONDS } from '../adapters/youtube.ts';
 import { startFakeYouTube } from '../dev/fake-youtube.js';
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));

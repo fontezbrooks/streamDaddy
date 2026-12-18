@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createRng } from '../../../shared/rng.js';
+import { createRng } from '../../../shared/rng.ts';
 import { createGame, planRound, sanitizeName, MIN_ROUND_MS, MAX_ROUND_MS, MAX_EMPTY_COUNTDOWNS } from '../game.js';
 
 const chat = (userId, text = '!join', platform = 'twitch', displayName = userId) => ({ platform, userId, displayName, text });

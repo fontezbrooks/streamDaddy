@@ -15,7 +15,7 @@ import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DEFAULT_TWITCH_CLIENT_ID } from '../server.js';
-import { userSettingsDir } from '../twitch-auth.js';
+import { userSettingsDir } from '../twitch-auth.ts';
 
 const AUTH_URL = 'https://id.twitch.tv/oauth2';
 const HELIX_URL = 'https://api.twitch.tv/helix';

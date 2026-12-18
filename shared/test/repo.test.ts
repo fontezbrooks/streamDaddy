@@ -18,16 +18,9 @@ const STILL_JAVASCRIPT = [
   'games/trapdoors/test/game.test.js',
   'games/trapdoors/test/view.test.js',
   'games/trapdoors/web/src/view.js',
-  'shared/adapters/simulator.js',
-  'shared/adapters/twitch.js',
-  'shared/adapters/youtube.js',
   'shared/dev/fake-twitch.js',
   'shared/dev/fake-youtube.js',
   'shared/dev/hidden-votes.js',
-  'shared/pages.js',
-  'shared/prepare.js',
-  'shared/rng.js',
-  'shared/rules.js',
   'shared/server.js',
   'shared/start.js',
   'shared/test/adapters.test.js',
@@ -38,11 +31,9 @@ const STILL_JAVASCRIPT = [
   'shared/test/twitch-auth.test.js',
   'shared/test/words.test.js',
   'shared/test/youtube-link.test.js',
-  'shared/twitch-auth.js',
   'shared/ui/requests.js',
   'shared/ui/stream.js',
   'shared/ui/words.js',
-  'shared/youtube-link.js',
 ];
 
 /** Longer than the limit before there was one. They are split when they become TypeScript. */
