@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRps, checkSettings, STREAMER, DEFAULT_SETTINGS, MAX_EMPTY_COUNTDOWNS, REVEAL_MS, REPLAY_VOTE_MS, WINNER_PAUSE_MS } from '../rps.ts';
+import { expected, textAt } from '../../../shared/read.ts';
+import type { ChatMessage } from '../../../shared/types.ts';
+import type { Hand, Result, RpsState } from '../types.ts';
 
 const T0 = 1_000_000;
 const JOIN_MS = DEFAULT_SETTINGS.joinSeconds * 1000;
@@ -8,10 +11,21 @@ const VOTE_MS = DEFAULT_SETTINGS.voteSeconds * 1000;
 const GRACE_MS = DEFAULT_SETTINGS.graceSeconds * 1000;
 const HAND_WORDS = /rock|paper|scissors/i;
 
-const chat = (userId, text, platform = 'twitch') => ({ platform, userId, displayName: userId, text });
+type Game = ReturnType<typeof createRps>;
+type Options = Parameters<typeof createRps>[0];
+/** What someone types in a round. */
+type Line = readonly [userId: string, text: string, platform?: string];
+
+/** What a test needs to be there: the result, the notice, the end of the stage and the reason of a refusal. */
+const resultOf = (game: Game): Result => expected(game.state.result, 'a result');
+const noticeOf = (game: Game): string => expected(game.state.notice, 'a notice');
+const endOf = (game: Game): number => expected(game.state.endsAt, 'an end of the stage');
+const errorOf = (answer: unknown): string => expected(textAt(answer, 'error'), 'a reason');
+
+const chat = (userId: string, text: string, platform = 'twitch'): ChatMessage => ({ platform, userId, displayName: userId, text });
 
 /** A match in its vote, with one joined player on each side. `at` is the time the vote opened. */
-const inVote = (options = {}) => {
+const inVote = (options: Options = {}): { game: Game; at: number } => {
   const game = createRps({ seed: 1, ...options });
   game.openJoining(T0);
   game.handleChat(chat('tess', '!join', 'twitch'), T0);
@@ -21,13 +35,13 @@ const inVote = (options = {}) => {
 };
 
 /** Runs the clock from the open vote to the reveal. Returns the time of the reveal. */
-const toReveal = (game, at, voteMs = VOTE_MS) => {
+const toReveal = (game: Game, at: number, voteMs = VOTE_MS): number => {
   game.tick(at + voteMs);
   game.tick(at + voteMs + GRACE_MS);
   return at + voteMs + GRACE_MS;
 };
 
-const playRound = (votes, options) => {
+const playRound = (votes: readonly Line[], options?: Options): { game: Game; revealedAt: number } => {
   const { game, at } = inVote(options);
   for (const [userId, text, platform] of votes) game.handleChat(chat(userId, text, platform), at + 1000);
   const revealedAt = toReveal(game, at);
@@ -97,7 +111,7 @@ test('with one side empty the countdown restarts, and joining closes after 5 emp
   game.tick(now + JOIN_MS);
   assert.equal(game.state.phase, 'idle');
   assert.equal(game.state.settings.auto, false);
-  assert.match(game.state.notice, /5 countdowns in a row/);
+  assert.match(noticeOf(game), /5 countdowns in a row/);
 });
 
 test('Start now opens the vote early; End match clears everything and switches auto off', () => {
@@ -127,7 +141,7 @@ test('votes are typed as !rock, !paper, !scissors or !r, !p, !s, and not as numb
   assert.equal(game.handleChat(chat('a', '!join', 'twitch'), at), false, '!join only works while joining');
   assert.deepEqual(game.state.voters, { twitch: 1, youtube: 1 });
   toReveal(game, at);
-  assert.deepEqual(game.state.result.hands, { twitch: 'rock', youtube: 'scissors' });
+  assert.deepEqual(resultOf(game).hands, { twitch: 'rock', youtube: 'scissors' });
 });
 
 test('a first vote from someone who has not joined adds them to the side', () => {
@@ -139,8 +153,8 @@ test('a first vote from someone who has not joined adds them to the side', () =>
 
 test('one vote each: a later vote replaces the earlier one', () => {
   const { game } = playRound([['tess', '!rock'], ['tess', '!paper'], ['yuri', '!rock', 'youtube']]);
-  assert.deepEqual(game.state.result.split.twitch, { rock: 0, paper: 1, scissors: 0 });
-  assert.equal(game.state.result.outcome, 'twitch');
+  assert.deepEqual(resultOf(game).split.twitch, { rock: 0, paper: 1, scissors: 0 });
+  assert.equal(resultOf(game).outcome, 'twitch');
 });
 
 test('the on-screen clock ends in a lock that still takes late votes, then the reveal', () => {
@@ -155,37 +169,38 @@ test('the on-screen clock ends in a lock that still takes late votes, then the r
   game.tick(at + VOTE_MS + GRACE_MS);
   assert.equal(game.state.phase, 'reveal');
   assert.equal(game.state.endsAt, at + VOTE_MS + GRACE_MS + REVEAL_MS);
-  assert.equal(game.state.result.outcome, 'youtube');
+  assert.equal(resultOf(game).outcome, 'youtube');
   assert.equal(game.handleChat(chat('tess', '!scissors'), at + VOTE_MS + GRACE_MS + 1), false, 'too late');
 });
 
 test('each hand beats one hand and loses to one', () => {
   const wins = [['rock', 'scissors'], ['paper', 'rock'], ['scissors', 'paper']];
   for (const [winner, loser] of wins) {
-    assert.equal(playRound([['tess', `!${winner}`], ['yuri', `!${loser}`, 'youtube']]).game.state.result.outcome, 'twitch');
-    assert.equal(playRound([['tess', `!${loser}`], ['yuri', `!${winner}`, 'youtube']]).game.state.result.outcome, 'youtube');
+    assert.equal(resultOf(playRound([['tess', `!${winner}`], ['yuri', `!${loser}`, 'youtube']]).game).outcome, 'twitch');
+    assert.equal(resultOf(playRound([['tess', `!${loser}`], ['yuri', `!${winner}`, 'youtube']]).game).outcome, 'youtube');
   }
 });
 
 test('each side throws its most voted hand, whatever the crowd sizes', () => {
-  const votes = [['yuri', '!scissors', 'youtube']];
+  const votes: Line[] = [['yuri', '!scissors', 'youtube']];
   for (let i = 0; i < 30; i++) votes.push([`t${i}`, i < 20 ? '!paper' : '!rock', 'twitch']);
   const { game } = playRound(votes);
-  assert.deepEqual(game.state.result.split.twitch, { rock: 10, paper: 20, scissors: 0 });
-  assert.deepEqual(game.state.result.hands, { twitch: 'paper', youtube: 'scissors' });
-  assert.equal(game.state.result.outcome, 'youtube');
-  assert.deepEqual(game.state.result.tied, { twitch: false, youtube: false });
+  assert.deepEqual(resultOf(game).split.twitch, { rock: 10, paper: 20, scissors: 0 });
+  assert.deepEqual(resultOf(game).hands, { twitch: 'paper', youtube: 'scissors' });
+  assert.equal(resultOf(game).outcome, 'youtube');
+  assert.deepEqual(resultOf(game).tied, { twitch: false, youtube: false });
 });
 
 test('a tie inside a side is a seeded random pick among the tied hands, and the reveal says so', () => {
-  const votes = [['a', '!rock'], ['b', '!paper'], ['yuri', '!scissors', 'youtube']];
-  const picks = new Set();
+  const votes: readonly Line[] = [['a', '!rock'], ['b', '!paper'], ['yuri', '!scissors', 'youtube']];
+  const picks = new Set<string>();
   for (let seed = 0; seed < 20; seed++) {
-    const { result } = playRound(votes, { seed }).game.state;
-    assert.ok(['rock', 'paper'].includes(result.hands.twitch));
+    const result = resultOf(playRound(votes, { seed }).game);
+    const hand = expected(result.hands.twitch, 'a hand');
+    assert.ok(['rock', 'paper'].includes(hand));
     assert.deepEqual(result.tied, { twitch: true, youtube: false });
-    assert.equal(result.hands.twitch, playRound(votes, { seed }).game.state.result.hands.twitch, 'same seed, same pick');
-    picks.add(result.hands.twitch);
+    assert.equal(hand, resultOf(playRound(votes, { seed }).game).hands.twitch, 'same seed, same pick');
+    picks.add(hand);
   }
   assert.equal(picks.size, 2);
 });
@@ -217,19 +232,19 @@ test('with auto on, joining reopens after the winner has been up for a while', (
 
 test('if only one side votes, it takes the point', () => {
   const { game } = playRound([['yuri', '!paper', 'youtube']]);
-  assert.deepEqual(game.state.result.hands, { twitch: null, youtube: 'paper' });
-  assert.equal(game.state.result.outcome, 'youtube');
+  assert.deepEqual(resultOf(game).hands, { twitch: null, youtube: 'paper' });
+  assert.equal(resultOf(game).outcome, 'youtube');
 });
 
 test('the same hand on both sides is a draw: replayed with a 10-second clock, twice at most', () => {
   const { game, at } = inVote();
-  const draw = (now) => {
+  const draw = (now: number): void => {
     game.handleChat(chat('tess', '!rock'), now);
     game.handleChat(chat('yuri', '!rock', 'youtube'), now);
   };
   draw(at);
   let now = toReveal(game, at);
-  assert.equal(game.state.result.outcome, 'draw');
+  assert.equal(resultOf(game).outcome, 'draw');
   for (const replay of [1, 2]) {
     now += REVEAL_MS;
     game.tick(now);
@@ -239,7 +254,7 @@ test('the same hand on both sides is a draw: replayed with a 10-second clock, tw
     assert.deepEqual(game.state.voters, { twitch: 0, youtube: 0 }, 'earlier votes do not carry over');
     draw(now);
     now = toReveal(game, now, REPLAY_VOTE_MS);
-    assert.equal(game.state.result.outcome, 'draw');
+    assert.equal(resultOf(game).outcome, 'draw');
   }
   game.tick(now + REVEAL_MS);
   assert.equal(game.state.phase, 'finished');
@@ -261,7 +276,7 @@ test('a draw that is broken in the replay gives the point', () => {
 test('a round nobody votes in is void and replayed; two in a row end the match and switch auto off', () => {
   const { game, at } = inVote({ auto: true });
   let now = toReveal(game, at);
-  assert.equal(game.state.result.outcome, 'void');
+  assert.equal(resultOf(game).outcome, 'void');
   now += REVEAL_MS;
   game.tick(now);
   assert.equal(game.state.phase, 'vote');
@@ -270,7 +285,7 @@ test('a round nobody votes in is void and replayed; two in a row end the match a
   game.tick(now);
   assert.equal(game.state.phase, 'idle');
   assert.equal(game.state.settings.auto, false);
-  assert.match(game.state.notice, /nobody voted/);
+  assert.match(noticeOf(game), /nobody voted/);
 });
 
 test('a void round followed by a played one does not end the match', () => {
@@ -285,12 +300,13 @@ test('a void round followed by a played one does not end the match', () => {
 // --- votes are private until the reveal ---
 
 test('the state says nothing about the votes before the reveal, only how many voted', () => {
-  const runs = [
+  const votesOfRuns: readonly (readonly Line[])[] = [
     [['tess', '!rock'], ['a', '!rock'], ['yuri', '!paper', 'youtube'], ['a', '!scissors']],
     [['tess', '!paper'], ['a', '!scissors'], ['yuri', '!rock', 'youtube'], ['a', '!scissors']],
-  ].map((votes) => {
+  ];
+  const runs = votesOfRuns.map((votes) => {
     const { game, at } = inVote();
-    const seen = [];
+    const seen: string[] = [];
     game.onChange((state) => seen.push(JSON.stringify(state)));
     for (const [userId, text, platform] of votes) game.handleChat(chat(userId, text, platform), at + 1000);
     game.tick(at + VOTE_MS);
@@ -298,9 +314,10 @@ test('the state says nothing about the votes before the reveal, only how many vo
     assert.deepEqual(game.state.voters, { twitch: 2, youtube: 1 });
     return seen;
   });
-  assert.ok(runs[0].length >= 4);
-  assert.deepEqual(runs[0], runs[1]);
-  for (const state of runs[0]) assert.doesNotMatch(state, HAND_WORDS);
+  const first = expected(runs[0], 'the first run');
+  assert.ok(first.length >= 4);
+  assert.deepEqual(first, runs[1]);
+  for (const state of first) assert.doesNotMatch(state, HAND_WORDS);
 });
 
 test('a replay after a draw starts with the earlier hands gone from the state', () => {
@@ -352,7 +369,7 @@ test('the split counts the votes so far, one per person, and tells the pages not
   game.handleChat(chat('tess', '!rock', 'twitch'), at + 1000);
   game.handleChat(chat('yuri', '!paper', 'youtube'), at + 1000);
   game.handleChat(chat('tess', '!scissors', 'twitch'), at + 2000);
-  const seen = [];
+  const seen: RpsState[] = [];
   game.onChange((state) => seen.push(state));
   const before = game.state;
 
@@ -383,7 +400,7 @@ test('the state says how long this round\'s lock is, and a setting changed mid-v
 // --- chat against the streamer ---
 
 /** A match of one chat against the streamer, in its vote, with one joined player. */
-const againstStreamer = (options = {}, lone = 'twitch') => {
+const againstStreamer = (options: Options = {}, lone = 'twitch'): { game: Game; at: number } => {
   const game = createRps({ seed: 1, ...options });
   game.openJoining(T0, lone);
   game.handleChat(chat('tess', '!join', lone), T0);
@@ -431,7 +448,7 @@ test('against the streamer the 5-empty-countdowns rule still closes joining', ()
   game.openJoining(T0, 'twitch');
   for (let i = 1; i <= MAX_EMPTY_COUNTDOWNS; i++) game.tick(T0 + i * JOIN_MS);
   assert.equal(game.state.phase, 'idle');
-  assert.match(game.state.notice, /5 countdowns in a row/);
+  assert.match(noticeOf(game), /5 countdowns in a row/);
 });
 
 test('the streamer picks during the vote and the lock, and may change the pick until the lock ends', () => {
@@ -444,9 +461,9 @@ test('the streamer picks during the vote and the lock, and may change the pick u
   assert.equal(game.state.phase, 'lock');
   assert.deepEqual(game.pick('paper'), { ok: true }, 'changed during the lock');
   game.tick(at + VOTE_MS + GRACE_MS);
-  assert.deepEqual(game.state.result.hands, { twitch: 'scissors', streamer: 'paper' });
-  assert.equal(game.state.result.house, false);
-  assert.equal(game.state.result.outcome, 'twitch');
+  assert.deepEqual(resultOf(game).hands, { twitch: 'scissors', streamer: 'paper' });
+  assert.equal(resultOf(game).house, false);
+  assert.equal(resultOf(game).outcome, 'twitch');
   assert.equal(game.pick('rock').ok, false, 'too late: the hands are open');
   game.tick(at + VOTE_MS + GRACE_MS + REVEAL_MS);
   assert.equal(game.state.winner, 'twitch');
@@ -459,15 +476,15 @@ test('the streamer can win, and the result does not count the pick as a vote of 
   game.pick('rock');
   game.tick(toReveal(game, at) + REVEAL_MS);
   assert.equal(game.state.winner, STREAMER);
-  assert.deepEqual(game.state.result.split, { twitch: { rock: 0, paper: 0, scissors: 1 } });
-  assert.deepEqual(game.state.result.tied, { twitch: false, streamer: false });
+  assert.deepEqual(resultOf(game).split, { twitch: { rock: 0, paper: 0, scissors: 1 } });
+  assert.deepEqual(resultOf(game).tied, { twitch: false, streamer: false });
 });
 
 test('a pick is refused outside a vote, in a match of two chats, and when it is not a hand', () => {
   const idle = createRps();
   assert.equal(idle.pick('rock').ok, false);
   const { game: chats } = inVote();
-  assert.match(chats.pick('rock').error, /two chats/);
+  assert.match(errorOf(chats.pick('rock')), /two chats/);
   assert.equal(chats.picked(), false);
   const { game } = againstStreamer();
   for (const bad of ['Rock', 'lizard', '', null, 1, undefined, 'constructor']) assert.equal(game.pick(bad).ok, false, String(bad));
@@ -479,9 +496,10 @@ test('with no pick in time the house picks at random, the same for the same seed
     const { game, at } = againstStreamer({ seed });
     game.handleChat(chat('tess', '!rock'), at + 1000);
     toReveal(game, at);
-    assert.equal(game.state.result.house, true);
-    assert.match(game.state.result.hands.streamer, /^(rock|paper|scissors)$/);
-    return game.state.result.hands.streamer;
+    assert.equal(resultOf(game).house, true);
+    const hand = expected(resultOf(game).hands.streamer, 'a hand');
+    assert.match(hand, /^(rock|paper|scissors)$/);
+    return hand;
   });
   assert.equal(thrown[0], thrown[1], 'the same seed');
   assert.ok(new Set(thrown).size > 1, 'not always the same hand');
@@ -491,23 +509,23 @@ test('the streamer picked and the chat did not vote: the streamer takes the poin
   const { game, at } = againstStreamer();
   game.pick('paper');
   toReveal(game, at);
-  assert.deepEqual(game.state.result.hands, { twitch: null, streamer: 'paper' });
-  assert.equal(game.state.result.outcome, STREAMER);
-  assert.equal(game.state.result.house, false);
+  assert.deepEqual(resultOf(game).hands, { twitch: null, streamer: 'paper' });
+  assert.equal(resultOf(game).outcome, STREAMER);
+  assert.equal(resultOf(game).house, false);
 });
 
 test('no pick and no vote is a round nobody voted in: void, no house hand, and two in a row end the match', () => {
   const { game, at } = againstStreamer({ auto: true });
   let now = toReveal(game, at);
-  assert.equal(game.state.result.outcome, 'void');
-  assert.deepEqual(game.state.result.hands, { twitch: null, streamer: null });
-  assert.equal(game.state.result.house, false);
+  assert.equal(resultOf(game).outcome, 'void');
+  assert.deepEqual(resultOf(game).hands, { twitch: null, streamer: null });
+  assert.equal(resultOf(game).house, false);
   now += REVEAL_MS;
   game.tick(now);
   assert.equal(game.state.phase, 'vote');
   game.tick(toReveal(game, now) + REVEAL_MS);
   assert.equal(game.state.phase, 'idle');
-  assert.match(game.state.notice, /nobody voted/);
+  assert.match(noticeOf(game), /nobody voted/);
 });
 
 test('a draw against the streamer is replayed, and the pick does not carry over', () => {
@@ -515,7 +533,7 @@ test('a draw against the streamer is replayed, and the pick does not carry over'
   game.handleChat(chat('tess', '!rock'), at + 1000);
   game.pick('rock');
   const replayAt = toReveal(game, at) + REVEAL_MS;
-  assert.equal(game.state.result.outcome, 'draw');
+  assert.equal(resultOf(game).outcome, 'draw');
   game.tick(replayAt);
   assert.equal(game.state.phase, 'vote');
   assert.equal(game.state.replay, 1);
@@ -523,13 +541,13 @@ test('a draw against the streamer is replayed, and the pick does not carry over'
   game.handleChat(chat('tess', '!rock'), replayAt);
   game.pick('paper');
   toReveal(game, replayAt, REPLAY_VOTE_MS);
-  assert.equal(game.state.result.outcome, STREAMER);
+  assert.equal(resultOf(game).outcome, STREAMER);
 });
 
 test('the streamer\'s pick tells the pages nothing: no message, no change, and nothing in the split', () => {
-  const run = (picks) => {
+  const run = (picks: readonly string[]): string[] => {
     const { game, at } = againstStreamer();
-    const seen = [];
+    const seen: string[] = [];
     game.onChange((state) => seen.push(JSON.stringify(state)));
     game.handleChat(chat('tess', '!rock'), at + 1000);
     const before = game.state;
@@ -586,7 +604,7 @@ test('a vote counts by the time it was sent, not the time it was delivered', () 
   assert.equal(game.handleChat(chat('tom', '!paper', 'twitch'), lockEnds + 900), false, 'too late');
   assert.equal(game.handleChat(chat('tia', '!rock', 'twitch'), lockEnds), true, 'the last moment of the lock still counts');
   game.tick(lockEnds + 1000);
-  assert.deepEqual(game.state.result.split, { twitch: { rock: 2, paper: 0, scissors: 0 }, youtube: { rock: 0, paper: 1, scissors: 0 } });
+  assert.deepEqual(resultOf(game).split, { twitch: { rock: 2, paper: 0, scissors: 0 }, youtube: { rock: 0, paper: 1, scissors: 0 } });
 });
 
 // --- a chat disconnects during a vote ---
@@ -598,7 +616,7 @@ test('a chat that dropped with votes in: the votes stand and the round is played
   game.tick(at + VOTE_MS);
   game.tick(at + VOTE_MS + GRACE_MS, ['youtube']);
   assert.equal(game.state.phase, 'reveal');
-  assert.equal(game.state.result.outcome, 'twitch');
+  assert.equal(resultOf(game).outcome, 'twitch');
 });
 
 test('a chat that dropped with no votes in: the round is replayed once, with nothing revealed', () => {
@@ -625,7 +643,7 @@ test('the replayed round: the chat is back and votes, so it is played and the no
   game.handleChat(chat('yuri', '!paper', 'youtube'), replayAt + 1000);
   toReveal(game, replayAt);
   assert.equal(game.state.phase, 'reveal');
-  assert.equal(game.state.result.outcome, 'youtube');
+  assert.equal(resultOf(game).outcome, 'youtube');
   assert.equal(game.state.notice, null);
 });
 
@@ -637,7 +655,7 @@ test('the replayed round: the chat is back but silent, so the usual rule gives t
   game.handleChat(chat('tess', '!rock', 'twitch'), replayAt + 1000);
   game.tick(replayAt + VOTE_MS);
   game.tick(replayAt + VOTE_MS + GRACE_MS, []);
-  assert.equal(game.state.result.outcome, 'twitch');
+  assert.equal(resultOf(game).outcome, 'twitch');
 });
 
 test('the replayed round: the chat is still down, so the match ends with a notice, no winner and auto off', () => {
@@ -683,7 +701,7 @@ test('a chat that is not in the match cannot stop it by being down, and both cha
   lone.pick('paper');
   lone.tick(T0 + JOIN_MS + VOTE_MS);
   lone.tick(T0 + JOIN_MS + VOTE_MS + GRACE_MS, ['youtube']);
-  assert.equal(lone.state.result.outcome, STREAMER);
+  assert.equal(resultOf(lone).outcome, STREAMER);
 
   const { game, at } = inVote();
   game.tick(at + VOTE_MS);
@@ -710,7 +728,7 @@ test('against the streamer: the one chat dropped with no votes, so the round is 
   game.tick(replayAt + VOTE_MS);
   game.tick(replayAt + VOTE_MS + GRACE_MS, ['youtube']);
   assert.equal(game.state.phase, 'idle');
-  assert.match(game.state.notice, /YouTube chat is still disconnected/);
+  assert.match(noticeOf(game), /YouTube chat is still disconnected/);
 });
 
 test('the streamer\'s pick has the same end as the votes: none after the lock is over, while the last read is waited for', () => {
@@ -726,7 +744,7 @@ test('the streamer\'s pick has the same end as the votes: none after the lock is
   assert.match(late.error, /lock is over/);
   game.handleChat({ ...chat('yuri', '!scissors', 'youtube'), sentAt: lockEnds - 1 }, lockEnds + 900);
   game.tick(lockEnds + 1000);
-  assert.deepEqual(game.state.result.hands, { streamer: 'rock', youtube: 'scissors' });
+  assert.deepEqual(resultOf(game).hands, { streamer: 'rock', youtube: 'scissors' });
 });
 
 test('a vote sent before this round\'s vote opened does not count, however late it is delivered', () => {
@@ -748,8 +766,8 @@ test('votes of a round that was thrown away are not counted in its replay when t
   assert.equal(game.handleChat({ ...chat('yana', '!scissors', 'youtube'), sentAt: replayAt + 2000 }, replayAt + 3000), true, 'a vote for the replay');
   game.handleChat(chat('tess', '!rock', 'twitch'), replayAt + 3000);
   toReveal(game, replayAt);
-  assert.deepEqual(game.state.result.split.youtube, { rock: 0, paper: 0, scissors: 1 });
-  assert.equal(game.state.result.outcome, 'twitch');
+  assert.deepEqual(resultOf(game).split.youtube, { rock: 0, paper: 0, scissors: 1 });
+  assert.equal(resultOf(game).outcome, 'twitch');
 });
 
 // --- points to win, the score and the length of a match ---
@@ -758,19 +776,20 @@ test('votes of a round that was thrown away are not counted in its replay when t
  * Plays one vote from the open vote to the end of the reveal. `twitch` and `youtube` are hands, or null for no vote.
  * Returns the time the next stage began.
  */
-const playVote = (game, at, twitch, youtube) => {
+const playVote = (game: Game, at: number, twitch: Hand | null, youtube: Hand | null): number => {
   if (twitch) game.handleChat(chat('tess', `!${twitch}`, 'twitch'), at + 1000);
   if (youtube) game.handleChat(chat('yuri', `!${youtube}`, 'youtube'), at + 1000);
-  const lockAt = game.state.endsAt;
+  const lockAt = endOf(game);
   game.tick(lockAt);
-  const revealAt = game.state.endsAt;
+  const revealAt = endOf(game);
   game.tick(revealAt);
   game.tick(revealAt + REVEAL_MS);
   return revealAt + REVEAL_MS;
 };
-const WIN = ['rock', 'scissors'], LOSS = ['rock', 'paper'], DRAW = ['rock', 'rock'], VOID = [null, null];
+type Hands = readonly [twitch: Hand | null, youtube: Hand | null];
+const WIN: Hands = ['rock', 'scissors'], LOSS: Hands = ['rock', 'paper'], DRAW: Hands = ['rock', 'rock'], VOID: Hands = [null, null];
 /** Plays these votes one after the other and returns the score, the round and the phase after each. */
-const playAll = (game, at, votes) => votes.map((hands) => {
+const playAll = (game: Game, at: number, votes: readonly Hands[]) => votes.map((hands) => {
   at = playVote(game, at, ...hands);
   const { score, round, phase } = game.state;
   return [score.twitch, score.youtube, round, phase];
@@ -779,7 +798,7 @@ const playAll = (game, at, votes) => votes.map((hands) => {
 test('points to win is a setting from 1 to 3, 1 unless changed', () => {
   assert.equal(DEFAULT_SETTINGS.pointsToWin, 1);
   for (const pointsToWin of [1, 2, 3]) assert.equal(checkSettings({ pointsToWin }).ok, true);
-  for (const pointsToWin of [0, 4, 1.5, '2', null]) assert.match(checkSettings({ pointsToWin }).error, /from 1 to 3/);
+  for (const pointsToWin of [0, 4, 1.5, '2', null]) assert.match(errorOf(checkSettings({ pointsToWin })), /from 1 to 3/);
 });
 
 test('first to 2: the score counts up at each reveal, and the match goes on until a side has 2', () => {
@@ -795,7 +814,7 @@ test('first to 2: the score counts up at each reveal, and the match goes on unti
 
 test('the point is in the score with the reveal, not before and not after', () => {
   const { game, at } = inVote({ pointsToWin: 2 });
-  const seen = [];
+  const seen: string[] = [];
   game.onChange(({ phase, score }) => seen.push(`${phase} ${score.twitch}`));
   playVote(game, at, ...WIN);
   assert.deepEqual([...new Set(seen)], ['vote 0', 'lock 0', 'reveal 1', 'vote 1']);
@@ -815,7 +834,7 @@ test('a new round has the full vote time, no votes, no pick and no draw replays 
 test('a vote from an earlier round is not counted in a later one, however late YouTube hands it over', () => {
   const { game, at } = inVote({ pointsToWin: 2 });
   const next = playVote(game, at, ...WIN);
-  const late = (userId, text, sentAt) => game.handleChat({ ...chat(userId, text, 'youtube'), sentAt }, next + 3000);
+  const late = (userId: string, text: string, sentAt: number): boolean => game.handleChat({ ...chat(userId, text, 'youtube'), sentAt }, next + 3000);
   assert.equal(late('yana', '!paper', at + 5000), false, 'typed in round 1');
   assert.equal(late('yana', '!paper', next - 1), false, 'typed during the reveal');
   assert.equal(late('yana', '!paper', next), true);
@@ -853,8 +872,8 @@ test('a void round uses up no round and keeps the score; two in a row end the ma
   const { game, at } = inVote({ pointsToWin: 2 });
   assert.deepEqual(playAll(game, at, [WIN, VOID, LOSS]), [[1, 0, 2, 'vote'], [1, 0, 2, 'vote'], [1, 1, 3, 'vote']]);
   const other = inVote({ pointsToWin: 2, auto: true });
-  assert.equal(playAll(other.game, other.at, [WIN, VOID, VOID]).at(-1)[3], 'idle');
-  assert.match(other.game.state.notice, /nobody voted/);
+  assert.equal(playAll(other.game, other.at, [WIN, VOID, VOID]).at(-1)?.[3], 'idle');
+  assert.match(noticeOf(other.game), /nobody voted/);
   assert.equal(other.game.state.winner, null);
   assert.equal(other.game.state.settings.auto, false);
 });
@@ -867,14 +886,14 @@ test('a walkover is a point like any other', () => {
 test('a dropped chat: the replay keeps the score and the round, and if it stays down nobody wins, whatever the score', () => {
   const { game, at } = inVote({ pointsToWin: 2 });
   playVote(game, at, ...WIN);
-  const endVote = () => { game.tick(game.state.endsAt); game.tick(game.state.endsAt, ['youtube']); };
+  const endVote = (): void => { game.tick(endOf(game)); game.tick(endOf(game), ['youtube']); };
   endVote();
   assert.deepEqual([game.state.phase, game.state.round, game.state.score], ['vote', 2, { twitch: 1, youtube: 0 }]);
-  assert.match(game.state.notice, /played again/);
+  assert.match(noticeOf(game), /played again/);
   endVote();
   assert.equal(game.state.phase, 'idle');
   assert.equal(game.state.winner, null);
-  assert.match(game.state.notice, /no winner/);
+  assert.match(noticeOf(game), /no winner/);
   assert.deepEqual(game.state.score, { twitch: 0, youtube: 0 });
 });
 
@@ -883,7 +902,7 @@ test('points to win is fixed when the match opens', () => {
   game.setSettings({ pointsToWin: 1 });
   assert.equal(game.state.target, 2);
   const now = playAll(game, at, [WIN]);
-  assert.equal(now[0][3], 'vote', 'one point does not end this match');
+  assert.equal(now[0]?.[3], 'vote', 'one point does not end this match');
   game.endRound();
   game.openJoining(T0);
   assert.equal(game.state.target, 1);
@@ -893,14 +912,15 @@ test('points to win is fixed when the match opens', () => {
 // --- the clutch pick ---
 
 test('the clutch pick is one random voter who chose the winning hand, and only the reveal has it', () => {
-  const named = new Set();
+  const named = new Set<string>();
   for (let seed = 1; seed <= 40; seed++) {
     const { game, at } = inVote({ seed });
-    const seen = [];
+    const seen: string[] = [];
     game.onChange((state) => { if (state.phase !== 'reveal') seen.push(JSON.stringify(state)); });
-    for (const [id, text, platform] of [['ann', '!rock'], ['bob', '!rock'], ['cy', '!rock'], ['dan', '!paper'], ['eve', '!rock', 'youtube'], ['fay', '!scissors', 'youtube'], ['gus', '!scissors', 'youtube']]) game.handleChat(chat(id, text, platform), at + 1000);
+    const votes: readonly Line[] = [['ann', '!rock'], ['bob', '!rock'], ['cy', '!rock'], ['dan', '!paper'], ['eve', '!rock', 'youtube'], ['fay', '!scissors', 'youtube'], ['gus', '!scissors', 'youtube']];
+    for (const [id, text, platform] of votes) game.handleChat(chat(id, text, platform), at + 1000);
     toReveal(game, at);
-    const { clutch } = game.state.result;
+    const clutch = expected(resultOf(game).clutch, 'a clutch pick');
     assert.equal(clutch.side, 'twitch');
     named.add(clutch.name);
     assert.ok(seen.every((state) => !state.includes('clutch')));
@@ -909,20 +929,20 @@ test('the clutch pick is one random voter who chose the winning hand, and only t
 });
 
 test('the clutch pick goes by the last vote of each voter, and the same seed names the same voter', () => {
-  const votes = [['ann', '!rock'], ['bob', '!paper'], ['bob', '!rock'], ['ann', '!paper'], ['cy', '!rock'], ['yuri', '!scissors', 'youtube']];
-  const name = () => playRound(votes, { seed: 5 }).game.state.result.clutch.name;
+  const votes: readonly Line[] = [['ann', '!rock'], ['bob', '!paper'], ['bob', '!rock'], ['ann', '!paper'], ['cy', '!rock'], ['yuri', '!scissors', 'youtube']];
+  const name = (): string => expected(resultOf(playRound(votes, { seed: 5 }).game).clutch, 'a clutch pick').name;
   assert.ok(['bob', 'cy'].includes(name()));
   assert.equal(name(), name());
 });
 
 test('no clutch pick when nobody takes the point; a walkover has one', () => {
-  assert.equal(playRound([['tess', '!rock'], ['yuri', '!rock', 'youtube']]).game.state.result.clutch, null);
-  assert.equal(playRound([]).game.state.result.clutch, null);
-  assert.deepEqual(playRound([['tess', '!rock']]).game.state.result.clutch, { side: 'twitch', name: 'tess' });
+  assert.equal(resultOf(playRound([['tess', '!rock'], ['yuri', '!rock', 'youtube']]).game).clutch, null);
+  assert.equal(resultOf(playRound([]).game).clutch, null);
+  assert.deepEqual(resultOf(playRound([['tess', '!rock']]).game).clutch, { side: 'twitch', name: 'tess' });
 });
 
 test('against the streamer: a chat that takes the point has a clutch pick, the streamer and the house have none', () => {
-  const round = (hand, pick) => {
+  const round = (hand: string, pick: string): Result['clutch'] => {
     const game = createRps({ seed: 1 });
     game.openJoining(T0, 'twitch');
     game.handleChat(chat('tess', '!join'), T0);
@@ -930,7 +950,7 @@ test('against the streamer: a chat that takes the point has a clutch pick, the s
     game.handleChat(chat('tess', hand), T0 + JOIN_MS + 1);
     game.pick(pick, T0 + JOIN_MS + 1);
     toReveal(game, T0 + JOIN_MS);
-    return game.state.result.clutch;
+    return resultOf(game).clutch;
   };
   assert.deepEqual(round('!rock', 'scissors'), { side: 'twitch', name: 'tess' });
   assert.equal(round('!rock', 'paper'), null);
@@ -940,13 +960,13 @@ test('the clutch pick\'s name is cleaned like every name', () => {
   const { game, at } = inVote();
   game.handleChat({ ...chat('tess', '!rock'), displayName: `<b>‮${'W'.repeat(60)}\n` }, at + 1);
   toReveal(game, at);
-  assert.equal(game.state.result.clutch.name, `<b>${'W'.repeat(21)}`);
+  assert.equal(resultOf(game).clutch?.name, `<b>${'W'.repeat(21)}`);
 });
 
 // --- the streak ---
 
 /** Plays a match of one vote from any point between matches. */
-const playMatch = (game, hands, lone) => {
+const playMatch = (game: Game, hands: Hands, lone?: string): RpsState['streak'] => {
   game.openJoining(T0, lone);
   game.handleChat(chat('tess', '!join', 'twitch'), T0);
   game.handleChat(chat('yuri', '!join', 'youtube'), T0);
@@ -971,7 +991,7 @@ test('a match played to the end with no winner ends the streak; one that was sto
   game.endRound();
   assert.deepEqual(playMatch(game, WIN), { side: 'twitch', count: 2 });
   playMatch(game, DRAW);
-  for (let i = 0; i < 2; i++) playVote(game, game.state.endsAt - REPLAY_VOTE_MS, ...DRAW);
+  for (let i = 0; i < 2; i++) playVote(game, endOf(game) - REPLAY_VOTE_MS, ...DRAW);
   assert.equal(game.state.phase, 'finished');
   assert.equal(game.state.streak, null);
 });
@@ -993,7 +1013,7 @@ test('a streak is against one opponent: another kind of match starts it again', 
 test('the last winner is the last side that won a match: a match nobody won or that was ended early leaves it, as in Trapdoors', () => {
   const game = createRps({ seed: 1 });
   assert.equal(game.state.lastWinner, null);
-  const seen = [];
+  const seen: (readonly [RpsState['phase'], RpsState['lastWinner']])[] = [];
   game.onChange(({ phase, lastWinner }) => seen.push([phase, lastWinner]));
   playMatch(game, WIN);
   assert.equal(game.state.lastWinner, 'twitch');
@@ -1006,7 +1026,7 @@ test('the last winner is the last side that won a match: a match nobody won or t
   assert.equal(game.state.lastWinner, 'twitch', 'ended early');
 
   playMatch(game, DRAW);
-  for (let i = 0; i < 2; i++) playVote(game, game.state.endsAt - REPLAY_VOTE_MS, ...DRAW);
+  for (let i = 0; i < 2; i++) playVote(game, endOf(game) - REPLAY_VOTE_MS, ...DRAW);
   assert.deepEqual([game.state.phase, game.state.winner, game.state.lastWinner], ['finished', null, 'twitch'], 'nobody won');
 
   playMatch(game, LOSS);
