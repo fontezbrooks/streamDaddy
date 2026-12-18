@@ -94,6 +94,8 @@ async function open(t: TestContext, base: string, path: string, { width = 1200, 
     };
   });
   await page.goto(base + path);
+  // A test goes on when the page is connected. Trapdoors' pages stay blank when the game is changed before that.
+  await page.waitForFunction(() => document.documentElement.dataset.newest !== undefined);
   return { page, problems };
 }
 
@@ -237,10 +239,7 @@ for (const { game, paths } of [
     writeFileSync(settingsFile, JSON.stringify({ game }));
     const first = await serve(t, { settingsFile });
     const pages = await Promise.all(paths.map(async (path) => ({ path, page: (await open(t, first.base, path)).page })));
-    for (const { page } of pages) {
-      await page.waitForFunction(() => document.documentElement.dataset.newest !== undefined);
-      await page.evaluate(() => { document.documentElement.dataset.old = 'yes'; });
-    }
+    for (const { page } of pages) await page.evaluate(() => { document.documentElement.dataset.old = 'yes'; });
 
     const { port } = first.app;
     const closed = new Promise((resolve) => { first.app.server.once('close', resolve); });
