@@ -141,11 +141,11 @@ shared/
   types.ts, read.ts          the types the modules share; reading data from outside, which could be anything
   messages.ts                the types of what goes between the server and the pages
   ui/                        the design library: tokens.css (the look), ui.css and the React components, the chats panel;
-                             stream.js and requests.js, how every page talks to the server
+                             stream.ts and requests.ts, how every page talks to the server
   home/                      the home page
   dev/, test/                the stand-ins; tests
 games/
-  trapdoors/                 game.ts (rules), web/ (dashboard, React), public/ (full view and overlay, plain files), test/
+  trapdoors/                 game.ts (rules), web/ (dashboard, React; full view and overlay, with no React), test/
   rock-paper-scissors/       rps.ts (rules), web/ (dashboard, and one page that is the full view and the overlay), test/
 ```
 
@@ -163,7 +163,7 @@ games/
 
 ```sh
 npm test                 # the tests of the game and the server; needs no install and no build
-bun run build            # the React pages, into dist/
+bun run build            # the pages, into dist/
 bun run check            # the type check, and a test that nothing goes around it
 bun run test:pages       # the built pages in Google Chrome, and a real first start; needs the internet
 bun run verify           # all of these, one after the other
