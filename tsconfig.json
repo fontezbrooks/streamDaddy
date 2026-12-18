@@ -17,11 +17,7 @@
     "noFallthroughCasesInSwitch": true,
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
-    "allowImportingTsExtensions": true,
-
-    // Until the last JavaScript of the pages is ported.
-    "allowJs": true,
-    "checkJs": true
+    "allowImportingTsExtensions": true
   },
   "include": ["shared/ui", "shared/home", "games/*/web"],
   "exclude": ["**/dist"]

@@ -1,7 +1,8 @@
-// The rules for the files of this repository: new code is TypeScript, no file is too long, and the game needs no more
-// packages than it says.
+// The rules for the files of this repository: new code is TypeScript, no file is too long, the pages are built again when
+// something in them changes, and the game needs no more packages than it says.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { posix } from 'node:path';
 import { files, read } from './repo-files.ts';
 
 const MAX_LINES = 800;
@@ -11,7 +12,6 @@ const STILL_JAVASCRIPT = [
   'games/rock-paper-scissors/test/privacy.test.js',
   'games/rock-paper-scissors/test/rps.test.js',
   'games/rock-paper-scissors/test/view.test.js',
-  'games/trapdoors/public/client.js',
   'games/trapdoors/test/game.test.js',
   'games/trapdoors/test/view.test.js',
   'shared/dev/fake-twitch.js',
@@ -25,7 +25,6 @@ const STILL_JAVASCRIPT = [
   'shared/test/twitch-auth.test.js',
   'shared/test/words.test.js',
   'shared/test/youtube-link.test.js',
-  'shared/ui/stream.js',
 ];
 
 /** Longer than the limit before there was one. They are split when they become TypeScript. */
@@ -46,6 +45,21 @@ test(`no source or test file has more than ${MAX_LINES} lines`, () => {
 
   assert.deepEqual(files.filter((file) => isTooLong(file) && !STILL_TOO_LONG.includes(file)), [], 'split these');
   assert.deepEqual(STILL_TOO_LONG.filter((file) => !files.includes(file) || !isTooLong(file)), [], 'take these off the list');
+});
+
+/** The folders of the pages. prepare.ts builds the pages again when a file in them changes, and not for a file elsewhere. */
+const isOfPages = (file: string): boolean => /^(shared\/(ui|home)|games\/[^/]+\/web)\//.test(file);
+
+/** The files a page file loads: every path in quotes, but for those of `import type`, which are gone in the built page. */
+const loadedBy = (file: string): string[] => (
+  [...read(file).replace(/^import type [^'";]+ from '[^']+';$/gm, '').matchAll(/(['"])(\.\.?\/[^'"]+)\1/g)].map((match) => posix.join(posix.dirname(file), match[2] ?? ''))
+);
+
+test('the pages load nothing from outside their folders but types, so a change that shows in them builds them again', () => {
+  const loaded = files.filter(isOfPages).flatMap((file) => loadedBy(file).map((other) => ({ file, other })));
+
+  assert.ok(loaded.length > 40, 'it looked at the files');
+  assert.deepEqual(loaded.filter(({ other }) => !isOfPages(other)), [], 'use `import type`, or move what is needed to shared/ui');
 });
 
 /** The packages a package.json names under this heading, with their versions. */

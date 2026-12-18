@@ -1,7 +1,7 @@
 // The live connection every React page uses. The public event stream needs no token. It never carries a vote or the
 // streamer's pick before the reveal.
 import { useEffect, useRef, useState } from 'react';
-import { openStream } from './stream.js';
+import { openStream, publicState } from './stream.ts';
 import type { PublicState } from '../messages.ts';
 
 export interface Live {
@@ -23,7 +23,8 @@ export function useLive(): Live {
 
   useEffect(() => {
     const close = openStream({
-      onState(next: PublicState) {
+      onState(message) {
+        const next = publicState(message);
         // A restarted server has a new control token and perhaps new pages, so the page must reload.
         if (bootId.current && next.bootId !== bootId.current) return location.reload();
         bootId.current = next.bootId;

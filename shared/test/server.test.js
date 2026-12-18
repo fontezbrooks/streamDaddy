@@ -21,6 +21,7 @@ const builtPages = () => {
   const dir = mkdtempSync(join(tmpdir(), 'streamdaddy-pages-'));
   for (const [file, name] of [
     ['shared/home/index.html', 'home page'], ['games/trapdoors/web/index.html', 'Trapdoors dashboard'],
+    ['games/trapdoors/web/full.html', 'Trapdoors full view'], ['games/trapdoors/web/overlay.html', 'Trapdoors overlay'],
     ['games/rock-paper-scissors/web/index.html', 'rock paper scissors dashboard'], ['games/rock-paper-scissors/web/stage.html', 'rock paper scissors stage'],
   ]) {
     mkdirSync(join(dir, file, '..'), { recursive: true });
@@ -133,7 +134,7 @@ test('files outside the public folder are not served', async () => {
 });
 
 test('pages never build HTML from chat data', () => {
-  const folders = ['games/trapdoors/public', 'games/trapdoors/web', 'games/rock-paper-scissors/web', 'shared/ui', 'shared/home'];
+  const folders = ['games/trapdoors/web', 'games/rock-paper-scissors/web', 'shared/ui', 'shared/home'];
   const files = folders.flatMap((folder) => readdirSync(join(REPO_ROOT, folder), { recursive: true }).map((file) => join(REPO_ROOT, folder, file)))
     .filter((file) => /\.(html|js|tsx?)$/.test(file) && !/node_modules|dist/.test(file));
   assert.ok(files.length > 10);
@@ -199,7 +200,7 @@ test('Connect Twitch from the dashboard: code, connected, chat, disconnect, and 
   // No token in the state, the pages, the API answers or the server's error output.
   const { accessToken, refreshToken } = JSON.parse(readFileSync(tokenFile, 'utf8'));
   const outputs = [snapshotText, JSON.stringify(started), JSON.stringify(await (await send('/api/twitch-connect')).json())];
-  for (const path of ['/dashboard', '/full', '/overlay', '/client.js']) outputs.push(await (await fetch(url + path)).text());
+  for (const path of ['/dashboard', '/full', '/overlay']) outputs.push(await (await fetch(url + path)).text());
   for (const output of outputs) {
     assert.ok(!output.includes(accessToken) && !output.includes(refreshToken) && !output.includes('fake-device'));
   }
@@ -974,16 +975,11 @@ test('the pages: the home page at / and /dashboard, and a dashboard for each gam
   assert.match(asset.headers.get('content-type'), /^text\/javascript/);
 });
 
-test('only built files are served from the built pages, and only the design files from the library', async () => {
+test('only built files are served from the built pages', async () => {
   const host = { Host: `127.0.0.1:${app.port}` };
   for (const path of ['/assets/../../package.json', '/assets/%2e%2e%2f%2e%2e%2fpackage.json', '/assets/nothing.js', '/assets/', '/ui/live.ts', '/shared/home/index.html', '/constructor', '/__proto__']) {
     assert.equal(await rawGet(path, host), 404, path);
   }
-  // The plain pages shown on stream take their colours from the library without a build.
-  const tokens = await fetch(`${base}/ui/tokens.css`);
-  assert.match(tokens.headers.get('content-type'), /^text\/css/);
-  assert.match(await tokens.text(), /--gold:/);
-  for (const path of ['/full', '/overlay']) assert.match(await (await fetch(base + path)).text(), /href="\/ui\/tokens\.css"/, path);
 });
 
 test('pages that are not built say what to run', async (t) => {
@@ -1018,13 +1014,15 @@ test('the full view and overlay addresses serve the selected game\'s page', asyn
   assert.match(await page('/full'), /Trapdoors/);
 });
 
-test('with rock paper scissors selected but not built, the addresses still answer with the Trapdoors pages, which show nothing', async (t) => {
+test('a stream page that is not built says what to run', async (t) => {
   const { send, app: made } = await appWith(t, { pagesDir: mkdtempSync(join(tmpdir(), 'streamdaddy-pages-')) });
-  await send('settings', { game: 'rps' });
-  for (const path of ['/full', '/overlay']) {
-    const res = await fetch(`http://127.0.0.1:${made.port}${path}`);
-    assert.equal(res.status, 200, path);
-    assert.match(await res.text(), /Trapdoors/);
+  for (const game of ['trapdoors', 'rps']) {
+    await send('settings', { game });
+    for (const path of ['/full', '/overlay']) {
+      const res = await fetch(`http://127.0.0.1:${made.port}${path}`);
+      assert.equal(res.status, 404, `${path} with ${game} selected`);
+      assert.match((await res.json()).error, /bun run start/, `${path} with ${game} selected`);
+    }
   }
 });
 
