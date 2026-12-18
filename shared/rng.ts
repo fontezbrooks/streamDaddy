@@ -1,9 +1,10 @@
+import { expected } from './read.ts';
+
 /**
  * Seedable random source (mulberry32). Same seed, same sequence.
- * @param {number} seed
- * @returns {() => number} next value in [0, 1)
+ * @returns next value in [0, 1)
  */
-export function createRng(seed) {
+export function createRng(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;
@@ -14,18 +15,12 @@ export function createRng(seed) {
   };
 }
 
-/**
- * Fisher-Yates shuffle that returns a new array.
- * @template T
- * @param {readonly T[]} items
- * @param {() => number} rng
- * @returns {T[]}
- */
-export function shuffle(items, rng) {
+/** Fisher-Yates shuffle that returns a new array. */
+export function shuffle<T>(items: readonly T[], rng: () => number): T[] {
   const result = [...items];
   for (let i = result.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
-    [result[i], result[j]] = [result[j], result[i]];
+    [result[i], result[j]] = [expected(result[j], 'an item to move'), expected(result[i], 'an item to move')];
   }
   return result;
 }

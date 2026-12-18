@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto';
-import { createRng, shuffle } from '../../shared/rng.js';
+import { createRng, shuffle } from '../../shared/rng.ts';
 import { sanitizeName, isChatMessage, settingsChecker, whole, refuse, OK, MAX_TEXT_LENGTH, MAX_ID_LENGTH } from '../../shared/rules.ts';
 
 export { sanitizeName };

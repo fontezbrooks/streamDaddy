@@ -26,7 +26,6 @@ const STILL_JAVASCRIPT = [
   'shared/dev/hidden-votes.js',
   'shared/pages.js',
   'shared/prepare.js',
-  'shared/rng.js',
   'shared/server.js',
   'shared/start.js',
   'shared/test/adapters.test.js',

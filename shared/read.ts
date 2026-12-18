@@ -1,4 +1,5 @@
 // Reading data that could be anything: an answer of Twitch or YouTube, a file, a request, an error.
+// Nothing here throws but expected().
 
 type Path = readonly (string | number)[];
 
@@ -10,4 +11,10 @@ export function at(value: unknown, ...path: Path): unknown {
     found = Reflect.get(found, key);
   }
   return found;
+}
+
+/** For a value that has to be there. Throws when it is not. */
+export function expected<Value>(value: Value, what: string): NonNullable<Value> {
+  if (value === undefined || value === null) throw new Error(`Expected ${what}.`);
+  return value;
 }
