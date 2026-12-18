@@ -12,7 +12,7 @@
 // Never skip or weaken this test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createApp } from '../../../shared/server.js';
+import { createApp } from '../../../shared/server.ts';
 import { createYouTubeAdapter, LAST_WAIT_SECONDS } from '../../../shared/adapters/youtube.ts';
 import { startFakeYouTube, typingInto } from '../../../shared/dev/fake-youtube.js';
 

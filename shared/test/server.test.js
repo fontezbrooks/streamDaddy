@@ -5,7 +5,7 @@ import { readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync } from
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createApp, SETTINGS_FILE, OLD_TWITCH_TOKEN_FILE } from '../server.js';
+import { createApp, SETTINGS_FILE, OLD_TWITCH_TOKEN_FILE } from '../server.ts';
 import { startFakeTwitch } from '../dev/fake-twitch.js';
 import { createTwitchAuth } from '../twitch-auth.ts';
 import { createTwitchAdapter } from '../adapters/twitch.ts';

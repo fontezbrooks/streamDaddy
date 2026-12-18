@@ -3,6 +3,9 @@
 
 type Path = readonly (string | number)[];
 
+/** Whether it is an object, so that its values can be looked at. They can still be anything. A list is an object too. */
+export const isObject = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === 'object' && value !== null;
+
 /** The value at this path, or undefined when something on the way is not there. */
 export function at(value: unknown, ...path: Path): unknown {
   let found = value;
@@ -27,6 +30,9 @@ export function listAt(value: unknown, ...path: Path): readonly unknown[] {
 
 /** What a table of ours has under a name from outside, or undefined. It never finds what every object has, such as `constructor`. */
 export const entryOf = <Entry>(table: Readonly<Record<string, Entry>>, name: string): Entry | undefined => (Object.hasOwn(table, name) ? table[name] : undefined);
+
+/** Whether a value from outside is one of a list of ours. */
+export const isOneOf = <Item>(list: readonly Item[], value: unknown): value is Item => list.some((item) => item === value);
 
 export const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 

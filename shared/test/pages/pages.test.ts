@@ -7,7 +7,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, type Browser, type Page, type Route } from 'playwright-core';
-import { createApp } from '../../server.js';
+import { createApp } from '../../server.ts';
 import { sameAsRecorded } from '../recorded.ts';
 import { look } from './look.ts';
 

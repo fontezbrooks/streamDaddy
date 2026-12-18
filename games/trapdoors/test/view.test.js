@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createGame } from '../game.js';
+import { createGame } from '../game.ts';
 import { phaseText, timerText } from '../web/src/view.js';
 
 const T0 = 1_000_000;

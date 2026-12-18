@@ -8,7 +8,7 @@
   "engines": { "node": ">=22.18" },
   "workspaces": ["shared", "games/*"],
   "scripts": {
-    "start": "node shared/start.js",
+    "start": "node shared/start.ts",
     "test": "node --test --experimental-test-coverage --test-coverage-lines=96 --test-coverage-branches=92 --test-coverage-functions=91 \"shared/test/*.test.{js,ts}\" \"games/*/test/*.test.{js,ts}\"",
     "build": "vite build",
     "check": "tsc -p tsconfig.json && tsc -p tsconfig.node.json && node --test shared/test/checks/type-rules.test.ts",
