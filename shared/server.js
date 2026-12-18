@@ -8,7 +8,7 @@ import { createGame, checkSettings, MIN_ROUND_MS, WINNER_PAUSE_MS, MAX_EMPTY_COU
 import { createRps, checkSettings as checkRpsSettings, MAX_EMPTY_COUNTDOWNS as MAX_EMPTY_RPS_COUNTDOWNS, SIDES, MAX_REPLAYS, REPLAY_VOTE_MS, maxRounds } from '../games/rock-paper-scissors/rps.js';
 import { createSimulator } from './adapters/simulator.ts';
 import { createTwitchAdapter } from './adapters/twitch.ts';
-import { createYouTubeAdapter, quotaHours, unitsFor, LAST_WAIT_SECONDS, DAILY_QUOTA_UNITS } from './adapters/youtube.js';
+import { createYouTubeAdapter, quotaHours, unitsFor, LAST_WAIT_SECONDS, DAILY_QUOTA_UNITS } from './adapters/youtube.ts';
 import { createTwitchAuth, moveSavedSignIn, userSettingsDir } from './twitch-auth.js';
 import { createPages } from './pages.js';
 import { isVideoId, parseYouTubeLink } from './youtube-link.ts';

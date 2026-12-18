@@ -187,7 +187,7 @@ if (import.meta.main) {
   const { join } = await import('node:path');
   const { prepare } = await import('../prepare.js');
   const { createApp } = await import('../server.js');
-  const { createYouTubeAdapter, quotaDay } = await import('../adapters/youtube.js');
+  const { createYouTubeAdapter, quotaDay } = await import('../adapters/youtube.ts');
   prepare();
   const fake = await startFakeYouTube({ pollingIntervalMillis: 5_000 });
   // USED=9950 starts the day's count of quota units there, to see the warning.

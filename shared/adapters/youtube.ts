@@ -1,6 +1,7 @@
-/** @import { ChatAdapter, ChatMessage } from './simulator.ts' */
 import { readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
+import { at, entryOf, expected, listAt, messageOf, textAt } from '../read.ts';
+import type { ChatAdapter, ChatMessage, ChatStatus, Fetch, Quota, StreamedAnswer } from '../types.ts';
 
 // YouTube Data API v3: public live chats can be read with an API key.
 const API_URL = 'https://youtube.googleapis.com/youtube/v3';
@@ -44,54 +45,56 @@ const CONNECTED = 'reads chat while joining or a vote is open';
 /**
  * How many hours the free daily quota lasts when joining is open for
  * joinSeconds out of every cycleSeconds.
- * @param {number} joinSeconds
- * @param {number} cycleSeconds
- * @param {number} [readMs] how long one connection lasts
- * @returns {number}
+ * @param readMs how long one connection lasts
  */
-export function quotaHours(joinSeconds, cycleSeconds, readMs = OPEN_MS) {
+export function quotaHours(joinSeconds: number, cycleSeconds: number, readMs = OPEN_MS): number {
   const unitsPerHour = UNITS_PER_READ * (3_600_000 / readMs) * (joinSeconds / cycleSeconds);
   return DAILY_QUOTA_UNITS / unitsPerHour;
 }
 
 /**
  * The quota units it costs to listen to chat for this long: one connection at once, then one every readMs.
- * @param {number} seconds
- * @param {number} [readMs] how long one connection lasts, or the wait between old reads
- * @returns {number}
+ * @param readMs how long one connection lasts, or the wait between old reads
  */
-export function unitsFor(seconds, readMs = OPEN_MS) {
+export function unitsFor(seconds: number, readMs = OPEN_MS): number {
   return UNITS_PER_READ * Math.ceil((seconds * 1000) / readMs);
 }
 
 /**
  * The day YouTube's quota belongs to: the date in California, where the quota resets at midnight.
- * @param {number} now epoch milliseconds
- * @returns {string} YYYY-MM-DD
+ * @param now epoch milliseconds
+ * @returns YYYY-MM-DD
  */
-export function quotaDay(now) {
+export function quotaDay(now: number): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: QUOTA_ZONE }).format(now);
 }
+
+/** The time YouTube says this message was sent. Not a number when it says none. */
+const sentAtOf = (item: unknown): number => Date.parse(String(at(item, 'snippet', 'publishedAt')));
 
 /**
  * Turn one LiveChatMessage resource into a chat message, or null if it is not a text message.
  * `sentAt` is the time YouTube says the message was sent: it can be delivered well after that.
- * @param {any} item
- * @returns {(ChatMessage & {sentAt: number}) | null}
  */
-export function parseYouTubeItem(item) {
-  if (item?.snippet?.type !== 'textMessageEvent') return null;
-  const text = item.snippet.textMessageDetails?.messageText ?? item.snippet.displayMessage;
-  const author = item.authorDetails;
-  if (!author?.channelId || typeof text !== 'string') return null;
-  return { platform: 'youtube', userId: String(author.channelId), displayName: String(author.displayName ?? ''), text, sentAt: Date.parse(item.snippet.publishedAt) };
+export function parseYouTubeItem(item: unknown): (ChatMessage & { displayName: string; sentAt: number }) | null {
+  if (at(item, 'snippet', 'type') !== 'textMessageEvent') return null;
+  const text = at(item, 'snippet', 'textMessageDetails', 'messageText') ?? at(item, 'snippet', 'displayMessage');
+  const channelId = at(item, 'authorDetails', 'channelId');
+  if (!channelId || typeof text !== 'string') return null;
+  return { platform: 'youtube', userId: String(channelId), displayName: String(at(item, 'authorDetails', 'displayName') ?? ''), text, sentAt: sentAtOf(item) };
 }
 
 /**
- * What went wrong, in words for the dashboard. `isLasting`: asking again would not help, and would cost quota.
- * `isFinal`: lasting, whichever way chat is read.
+ * What is known about a failure. `isLasting`: asking again would not help, and would cost quota.
+ * `isFinal`: lasting, whichever way chat is read. The rest is there when YouTube refused: `answer` is its answer in short.
  */
-const failure = (message, flags = {}) => Object.assign(new Error(message), flags);
+interface Trouble { readonly isLasting?: boolean; readonly isFinal?: boolean; readonly status?: number; readonly reason?: string | null; readonly answer?: string }
+/** What went wrong, in words for the dashboard. */
+class Failure extends Error {
+  readonly trouble: Trouble;
+  constructor(message: string, trouble: Trouble = {}) { super(message); this.trouble = trouble; }
+}
+const troubleOf = (error: unknown): Trouble => (error instanceof Failure ? error.trouble : {});
 /** The HTTP status for DEADLINE_EXCEEDED. The docs give a pushing connection a deadline of 30 seconds. */
 const DEADLINE = 504;
 const UNREACHABLE = 'Could not reach YouTube.';
@@ -99,7 +102,7 @@ const STREAM_ENDED = 'That YouTube stream has ended. Paste the link of the new o
 const NO_STREAM = 'no stream link yet';
 const BAD_KEY = 'The API key is not valid. Check YOUTUBE_API_KEY in the .env file, then restart.';
 // The reasons YouTube gives in an error's body that need their own words.
-const REASONS = {
+const REASONS: Readonly<Record<string, readonly [message: string, trouble: Trouble]>> = {
   quotaExceeded: ["YouTube's free daily allowance is used up. It resets at midnight Pacific time.", { isLasting: true, isFinal: true }],
   liveChatEnded: [STREAM_ENDED, { isLasting: true, isFinal: true }],
   rateLimitExceeded: ['YouTube asked for fewer requests.', { isLasting: false }],
@@ -107,37 +110,36 @@ const REASONS = {
 
 /**
  * Why a video has no chat to read, in words for the dashboard.
- * @param {any} video a `video` resource with its liveStreamingDetails, or undefined when YouTube knows no such video
+ * @param video a `video` resource with its liveStreamingDetails, or undefined when YouTube knows no such video
  * https://developers.google.com/youtube/v3/docs/videos#liveStreamingDetails
  */
-function whyNoChat(video) {
+function whyNoChat(video: unknown): string {
   if (!video) return 'YouTube found no video for that link. Check that the stream is not private.';
-  if (!video.liveStreamingDetails) return 'That video is not a live stream. Paste the link of your live stream.';
-  if (video.liveStreamingDetails.actualEndTime) return STREAM_ENDED;
+  if (!at(video, 'liveStreamingDetails')) return 'That video is not a live stream. Paste the link of your live stream.';
+  if (at(video, 'liveStreamingDetails', 'actualEndTime')) return STREAM_ENDED;
   return 'That stream is not live yet, or its chat is off. Try again once you are live.';
 }
 
 /**
- * @param {number} status
- * @param {any} error the `error` of YouTube's answer. Only its reason is used, and only when it is one plain word:
+ * @param error the `error` of YouTube's answer. Only its reason is used, and only when it is one plain word:
  *   the message could repeat what was asked, and that holds the key.
  */
-function refusal(status, error) {
-  const given = error?.errors?.[0]?.reason;
-  const reason = /^\w{1,40}$/.test(given) ? given : null;
+function refusal(status: number, error: unknown): Failure {
+  const given = textAt(error, 'errors', 0, 'reason');
+  const reason = given !== undefined && /^\w{1,40}$/.test(given) ? given : null;
   const answer = `HTTP ${status}${reason ? `, ${reason}` : ''}`;
-  if (Object.hasOwn(REASONS, reason)) return failure(REASONS[reason][0], { ...REASONS[reason][1], status, reason, answer });
-  if (error?.details?.some?.((detail) => detail?.reason === 'API_KEY_INVALID')) return failure(BAD_KEY, { isLasting: true, status, reason, answer });
+  const known = reason === null ? undefined : entryOf(REASONS, reason);
+  if (known) return new Failure(known[0], { ...known[1], status, reason, answer });
+  if (listAt(error, 'details').some((detail) => at(detail, 'reason') === 'API_KEY_INVALID')) return new Failure(BAD_KEY, { isLasting: true, status, reason, answer });
   const hint = status === 403 ? ' (the key is not allowed, or the chat cannot be read)' : '';
-  return failure(`YouTube API answered HTTP ${status}${hint}.`, { isLasting: status < 500, status, reason, answer });
+  return new Failure(`YouTube API answered HTTP ${status}${hint}.`, { isLasting: status < 500, status, reason, answer });
 }
 
 /**
  * The JSON objects in an answer, each as soon as all of it has arrived. Pushed pages come as one JSON array that
  * stays open; an old read is a single object.
- * @param {AsyncIterable<Uint8Array>} body
  */
-async function* objectsIn(body) {
+async function* objectsIn(body: AsyncIterable<Uint8Array>): AsyncGenerator<unknown> {
   const decoder = new TextDecoder();
   let text = '';
   let depth = 0;
@@ -161,121 +163,142 @@ async function* objectsIn(body) {
   }
 }
 
+interface Spent { day: string; used: number }
 // The day's count, kept in a file so a restart does not forget it. A missing or damaged file counts as nothing used.
-function savedQuota(file) {
+function savedQuota(file: string): Spent | null {
   try {
-    const { day, used } = JSON.parse(readFileSync(file, 'utf8'));
-    return typeof day === 'string' && Number.isInteger(used) && used >= 0 ? { day, used } : null;
+    const saved: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    const [day, used] = [at(saved, 'day'), at(saved, 'used')];
+    return typeof day === 'string' && typeof used === 'number' && Number.isInteger(used) && used >= 0 ? { day, used } : null;
   } catch {
     return null;
   }
 }
 
-/**
- * @param {{apiKey: string, videoId?: string}} config videoId is the live stream's video id. It can be set and changed later, with setVideo.
- * @param {{fetch?: typeof fetch, now?: () => number, sleep?: (ms: number) => Promise<void>, apiUrl?: string, quotaFile?: string, maxOpenMs?: number}} [deps]
- *   replaceable for tests and for the local stand-in. quotaFile is where the day's count of quota units is kept.
- * @returns {ChatAdapter & {video: string | null, setVideo: (videoId: string | null) => void, flush: () => Promise<void>, quota: () => {used: number, readMs: number, oldReads: string | null}}}
- */
-export function createYouTubeAdapter({ apiKey, videoId = null }, deps = {}) {
-  const fetchFn = deps.fetch ?? globalThis.fetch;
+export interface YouTubeConfig {
+  apiKey: string;
+  /** The live stream's video id. It can be set and changed later, with setVideo. */
+  videoId?: string;
+}
+/** Replaceable for tests and for the local stand-in. */
+export interface YouTubeDeps {
+  fetch?: Fetch<StreamedAnswer>;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  apiUrl?: string;
+  /** Where the day's count of quota units is kept. */
+  quotaFile?: string;
+  maxOpenMs?: number;
+}
+export interface YouTubeAdapter extends ChatAdapter {
+  readonly video: string | null;
+  setVideo(videoId: string | null): void;
+  flush(): Promise<void>;
+  quota(): Quota;
+}
+
+export function createYouTubeAdapter({ apiKey, videoId }: YouTubeConfig, deps: YouTubeDeps = {}): YouTubeAdapter {
+  const fetchFn: Fetch<StreamedAnswer> = deps.fetch ?? globalThis.fetch;
   const now = deps.now ?? (() => Date.now());
-  const sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); }));
   const apiUrl = deps.apiUrl ?? API_URL;
   const maxOpenMs = deps.maxOpenMs ?? MAX_OPEN_MS;
-  let onMessage = () => {};
-  let onStatus = () => {};
-  let video = videoId;
+  let onMessage: (message: ChatMessage) => void = () => {};
+  let onStatus: (status: ChatStatus) => void = () => {};
+  let video = videoId ?? null;
   let starts = 0; // bumping this makes a start that is still waiting for YouTube give up
-  let liveChatId = null;
+  let liveChatId: string | null = null;
   let wanted = false;
   let generation = 0; // bumping this stops the running listen loop
-  /** @type {AbortController | null} closes the connection that is open now */
-  let connection = null;
-  /** @type {{openedAt: number, hasPage: boolean} | null} the connection that is open now: when YouTube answered, and whether it has handed over a page */
-  let link = null;
+  /** Closes the connection that is open now. */
+  let connection: AbortController | null = null;
+  /** The connection that is open now: when YouTube answered, and whether it has handed over a page. */
+  let link: { openedAt: number; hasPage: boolean } | null = null;
   /** When the last old read that was handled started. */
   let lastReadAt = -Infinity;
-  /** @type {null | 'passing' | 'lasting'} the kind of failure chat is down with */
-  let down = null;
-  /** @type {string | null} why YouTube chat is read the old way, in words for the dashboard. Null while it is pushed. */
-  let oldReads = null;
+  /** The kind of failure chat is down with. */
+  let down: null | 'passing' | 'lasting' = null;
+  /** Why YouTube chat is read the old way, in words for the dashboard. Null while it is pushed. */
+  let oldReads: string | null = null;
   let readMs = OPEN_MS;
   let said = '';
-  let spent = (deps.quotaFile && savedQuota(deps.quotaFile)) || { day: quotaDay(now()), used: 0 };
+  let spent: Spent = (deps.quotaFile && savedQuota(deps.quotaFile)) || { day: quotaDay(now()), used: 0 };
 
-  const today = () => {
+  const today = (): Spent => {
     const day = quotaDay(now());
     if (day !== spent.day) spent = { day, used: 0 };
     return spent;
   };
   // This app's own count: YouTube does not say how much of the allowance is left.
-  const spend = (units) => {
+  const spend = (units: number): void => {
     spent = { day: today().day, used: today().used + units };
     // The count is a help, not the game: if the file cannot be written, the count simply restarts with the app.
     if (deps.quotaFile) writeFile(deps.quotaFile, JSON.stringify(spent)).catch(() => {});
   };
   // Connections come and go every few seconds. The dashboard is told only when there is something new to say.
-  const say = (status, detail) => {
+  const say = (status: ChatStatus['status'], detail: string): void => {
     if (said === status + detail) return;
     said = status + detail;
     onStatus({ status, detail });
   };
-  const hangUp = () => {
+  const hangUp = (): void => {
     generation++;
     link = null;
     connection?.abort();
   };
 
   // Never put the request URL or a raw network error in an error: the URL carries the API key.
-  async function request(path, params, units, signal) {
-    let response;
+  async function request(path: string, params: Readonly<Record<string, string>>, units: number, signal?: AbortSignal): Promise<StreamedAnswer> {
+    let response: StreamedAnswer;
     try {
       // Not compressed: a pushed message must not wait in a half-filled block.
-      response = await fetchFn(`${apiUrl}/${path}?${new URLSearchParams({ ...params, key: apiKey })}`, { signal, headers: { 'Accept-Encoding': 'identity' } });
+      response = await fetchFn(`${apiUrl}/${path}?${new URLSearchParams({ ...params, key: apiKey })}`, { ...(signal && { signal }), headers: { 'Accept-Encoding': 'identity' } });
     } catch {
       // Given up on by us: YouTube may have had it, and charged for it.
       if (signal?.aborted) spend(units);
-      throw failure(UNREACHABLE);
+      throw new Failure(UNREACHABLE);
     }
     // Google charges for every request it answers, refused ones too.
     spend(units);
     if (response.ok) return response;
     // The refusal of a pushing connection is an array too.
     const [body] = [await response.json().catch(() => null)].flat();
-    throw refusal(response.status, body?.error);
+    throw refusal(response.status, at(body, 'error'));
   }
 
   /**
    * One pushing connection, from opening it until it ends, or one old read. Every page goes to `take` as it arrives.
    * Throws when YouTube refused or could not be reached. A pushing connection that was opened and then ends has
    * simply ended: the next one carries on from the last page, or finds out what is wrong.
-   * @returns {Promise<boolean>} whether YouTube ended it, and not a fault or we ourselves
+   * @returns whether YouTube ended it, and not a fault or we ourselves
    */
-  async function readOnce(isPushed, pageToken, take) {
+  async function readOnce(chatId: string, isPushed: boolean, pageToken: string | undefined, take: (page: unknown) => void): Promise<boolean> {
     const mine = generation;
     const open = new AbortController();
     const cut = setTimeout(() => open.abort(), maxOpenMs);
     connection = open;
     try {
-      const params = { liveChatId, part: 'snippet,authorDetails', maxResults: MAX_RESULTS, ...(pageToken && { pageToken }) };
+      const params = { liveChatId: chatId, part: 'snippet,authorDetails', maxResults: String(MAX_RESULTS), ...(pageToken && { pageToken }) };
       const response = await request(isPushed ? PUSHED : READS, params, UNITS_PER_READ, open.signal);
       if (mine !== generation) return false;
-      link = { openedAt: now(), hasPage: false };
+      const openedAt = now();
+      link = { openedAt, hasPage: false };
       down = null;
       say('connected', oldReads ?? CONNECTED);
       try {
-        for await (const page of objectsIn(response.body)) {
+        for await (const page of objectsIn(expected(response.body, 'something to read'))) {
           if (mine !== generation) return false;
-          if (page.error) throw refusal(page.error.code, page.error);
+          const error = at(page, 'error');
+          if (error) throw refusal(Number(at(error, 'code')), error);
           take(page);
-          link = { ...link, hasPage: true };
+          link = { openedAt, hasPage: true };
         }
       } catch (error) {
-        if (error.isFinal) throw error;
-        if (!isPushed) throw failure(UNREACHABLE);
+        const { isFinal, answer, status } = troubleOf(error);
+        if (isFinal) throw error;
+        if (!isPushed) throw new Failure(UNREACHABLE);
         // Refused after all. An error after a page was handed over, or YouTube's own deadline, is only the end.
-        if (error.answer && !link.hasPage && error.status !== DEADLINE) throw error;
+        if (answer && !link?.hasPage && status !== DEADLINE) throw error;
         return false;
       }
       return true;
@@ -288,33 +311,34 @@ export function createYouTubeAdapter({ apiKey, videoId = null }, deps = {}) {
 
   // Each connection costs 5 quota units of the default 10,000 a day, so chat is only listened to while the game
   // listens: while joining is open, and in rock paper scissors during the vote and the lock.
-  async function listen() {
+  async function listen(chatId: string): Promise<void> {
     const mine = ++generation;
     const since = now();
-    const seen = new Set();
-    let pageToken;
+    const seen = new Set<unknown>();
+    let pageToken: string | undefined;
     let hasPage = false;
     let isPushed = true;
     // The last match may have been read the old way. Every match tries pushing again.
     if (oldReads) readMs = OPEN_MS;
     oldReads = null;
 
-    const take = (page) => {
+    const take = (page: unknown): void => {
       hasPage = true;
-      for (const item of page.items ?? []) {
+      for (const item of listAt(page, 'items')) {
+        const id = at(item, 'id');
         // The first page is chat history; only messages sent after listening began count, and each one once.
-        if (Date.parse(item?.snippet?.publishedAt) < since || seen.has(item?.id)) continue;
-        if (item?.id) seen.add(item.id);
+        if (sentAtOf(item) < since || seen.has(id)) continue;
+        if (id) seen.add(id);
         const message = parseYouTubeItem(item);
         if (message) onMessage(message);
       }
-      pageToken = page.nextPageToken ?? pageToken;
-      if (!isPushed) readMs = Math.max(MIN_POLL_MS, page.pollingIntervalMillis ?? DEFAULT_POLL_MS);
-      if (page.offlineAt) throw failure(STREAM_ENDED, { isLasting: true, isFinal: true });
+      pageToken = textAt(page, 'nextPageToken') ?? pageToken;
+      if (!isPushed) readMs = Math.max(MIN_POLL_MS, Number(at(page, 'pollingIntervalMillis') ?? DEFAULT_POLL_MS));
+      if (at(page, 'offlineAt')) throw new Failure(STREAM_ENDED, { isLasting: true, isFinal: true });
     };
     // Nobody has seen YouTube push to this app yet, so any refusal that is not the end of chat leads back to the reads
     // that are known to be allowed. If those are refused too, they say what is wrong.
-    const readTheOldWay = (why) => {
+    const readTheOldWay = (why: string): void => {
       isPushed = false;
       readMs = DEFAULT_POLL_MS;
       oldReads = `YouTube would not push chat (${why}), so it is read every few seconds in this match or round, which uses more of the allowance. The next one tries again.`;
@@ -324,19 +348,20 @@ export function createYouTubeAdapter({ apiKey, videoId = null }, deps = {}) {
       const startedAt = now();
       const wasPushed = isPushed;
       try {
-        const isWhole = await readOnce(isPushed, pageToken, take);
+        const isWhole = await readOnce(chatId, isPushed, pageToken, take);
         if (mine !== generation) return;
         if (!isPushed) lastReadAt = startedAt;
         else if (!hasPage) readTheOldWay('it sent nothing');
         else if (isWhole) readMs = Math.max(MIN_GAP_MS, Math.round((now() - startedAt) / 1_000) * 1_000);
       } catch (error) {
         if (mine !== generation) return;
-        if (error.reason === 'pageTokenInvalid' && pageToken) pageToken = undefined;
-        else if (isPushed && error.answer && !error.isFinal) readTheOldWay(error.answer);
+        const { reason, answer, isFinal, isLasting } = troubleOf(error);
+        if (reason === 'pageTokenInvalid' && pageToken) pageToken = undefined;
+        else if (isPushed && answer && !isFinal) readTheOldWay(answer);
         else {
-          down = error.isLasting ? 'lasting' : 'passing';
-          say('error', error.isLasting ? error.message : `${error.message} Trying again.`);
-          if (error.isLasting) return hangUp();
+          down = isLasting ? 'lasting' : 'passing';
+          say('error', isLasting ? messageOf(error) : `${messageOf(error)} Trying again.`);
+          if (isLasting) return hangUp();
         }
       }
       const wait = wasPushed ? Math.min(MIN_GAP_MS, MIN_GAP_MS - (now() - startedAt)) : readMs;
@@ -364,16 +389,16 @@ export function createYouTubeAdapter({ apiKey, videoId = null }, deps = {}) {
       onStatus({ status: 'connecting' });
       try {
         const response = await request('videos', { part: 'liveStreamingDetails', id: video }, UNITS_TO_FIND_CHAT);
-        const found = (await response.json()).items?.[0];
+        const found = at(await response.json(), 'items', 0);
         if (mine !== starts) return;
-        liveChatId = found?.liveStreamingDetails?.activeLiveChatId ?? null;
+        liveChatId = textAt(found, 'liveStreamingDetails', 'activeLiveChatId') ?? null;
         if (!liveChatId) throw new Error(whyNoChat(found));
       } catch (error) {
-        if (mine === starts) say('error', error.message);
+        if (mine === starts) say('error', messageOf(error));
         return;
       }
       say('connected', CONNECTED);
-      if (wanted) listen();
+      if (wanted) void listen(liveChatId);
     },
     stop() {
       starts++;
@@ -392,7 +417,7 @@ export function createYouTubeAdapter({ apiKey, videoId = null }, deps = {}) {
         return say('connected', 'the last read failed; chat is read again when the next match opens');
       }
       // After a lasting failure chat is not read again until a link is given: asking would be charged and answered the same.
-      if (liveChatId && down !== 'lasting') return listen();
+      if (liveChatId && down !== 'lasting') return listen(liveChatId);
     },
     /**
      * The wait after the lock: comes back when messages typed up to now and delivered late have had the time to reach
@@ -407,8 +432,8 @@ export function createYouTubeAdapter({ apiKey, videoId = null }, deps = {}) {
       const isIn = () => {
         if (mine !== generation || down) return true;
         if (oldReads) return lastReadAt > asked;
-        const at = now();
-        return at - asked >= LAST_WAIT_MS && link !== null && (link.hasPage || at - link.openedAt >= FIRST_PAGE_MS);
+        const time = now();
+        return time - asked >= LAST_WAIT_MS && link !== null && (link.hasPage || time - link.openedAt >= FIRST_PAGE_MS);
       };
       while (!isIn()) await sleep(STEP_MS);
     },

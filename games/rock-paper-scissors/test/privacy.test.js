@@ -13,7 +13,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../../../shared/server.js';
-import { createYouTubeAdapter, LAST_WAIT_SECONDS } from '../../../shared/adapters/youtube.js';
+import { createYouTubeAdapter, LAST_WAIT_SECONDS } from '../../../shared/adapters/youtube.ts';
 import { startFakeYouTube, typingInto } from '../../../shared/dev/fake-youtube.js';
 
 const TOKEN = 'test-token';

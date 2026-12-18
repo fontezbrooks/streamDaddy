@@ -18,7 +18,6 @@ const STILL_JAVASCRIPT = [
   'games/trapdoors/test/game.test.js',
   'games/trapdoors/test/view.test.js',
   'games/trapdoors/web/src/view.js',
-  'shared/adapters/youtube.js',
   'shared/dev/fake-twitch.js',
   'shared/dev/fake-youtube.js',
   'shared/dev/hidden-votes.js',
