@@ -10,7 +10,7 @@ import { createSimulator } from './adapters/simulator.ts';
 import { createTwitchAdapter } from './adapters/twitch.ts';
 import { createYouTubeAdapter, quotaHours, unitsFor, LAST_WAIT_SECONDS, DAILY_QUOTA_UNITS } from './adapters/youtube.ts';
 import { createTwitchAuth, moveSavedSignIn, userSettingsDir } from './twitch-auth.ts';
-import { createPages } from './pages.js';
+import { createPages } from './pages.ts';
 import { isVideoId, parseYouTubeLink } from './youtube-link.ts';
 
 const HOST = '127.0.0.1';
