@@ -9,7 +9,7 @@ import { createRps, checkSettings as checkRpsSettings, MAX_EMPTY_COUNTDOWNS as M
 import { createSimulator } from './adapters/simulator.ts';
 import { createTwitchAdapter } from './adapters/twitch.ts';
 import { createYouTubeAdapter, quotaHours, unitsFor, LAST_WAIT_SECONDS, DAILY_QUOTA_UNITS } from './adapters/youtube.ts';
-import { createTwitchAuth, moveSavedSignIn, userSettingsDir } from './twitch-auth.js';
+import { createTwitchAuth, moveSavedSignIn, userSettingsDir } from './twitch-auth.ts';
 import { createPages } from './pages.js';
 import { isVideoId, parseYouTubeLink } from './youtube-link.ts';
 

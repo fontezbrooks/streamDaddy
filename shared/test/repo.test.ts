@@ -33,7 +33,6 @@ const STILL_JAVASCRIPT = [
   'shared/test/twitch-auth.test.js',
   'shared/test/words.test.js',
   'shared/test/youtube-link.test.js',
-  'shared/twitch-auth.js',
   'shared/ui/requests.js',
   'shared/ui/stream.js',
   'shared/ui/words.js',

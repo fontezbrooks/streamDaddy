@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { startFakeTwitch } from '../dev/fake-twitch.js';
-import { userSettingsDir } from '../twitch-auth.js';
+import { userSettingsDir } from '../twitch-auth.ts';
 import { runTest } from '../dev/hidden-votes.js';
 
 const FAST = { settleMs: 15, takeEffectMs: 5, arriveMs: 150, retryMs: 5, reconnectMs: 5 };
