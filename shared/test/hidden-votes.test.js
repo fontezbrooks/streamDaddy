@@ -1,13 +1,13 @@
-// The hidden votes test script against dev/fake-twitch.js. Nothing talks to the real Twitch.
+// The hidden votes test script against dev/fake-twitch.ts. Nothing talks to the real Twitch.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { startFakeTwitch } from '../dev/fake-twitch.js';
+import { startFakeTwitch } from '../dev/fake-twitch.ts';
 import { userSettingsDir } from '../twitch-auth.ts';
-import { runTest } from '../dev/hidden-votes.js';
+import { runTest } from '../dev/hidden-votes.ts';
 
 const FAST = { settleMs: 15, takeEffectMs: 5, arriveMs: 150, retryMs: 5, reconnectMs: 5 };
 const VIEWER = { id: '777', name: 'SecondAccount' };
@@ -368,8 +368,8 @@ test('Ctrl+C in a real process cleans up, and the saved sign-in of the app is no
   const saved = join(settings, 'twitch-tokens.json');
   writeFileSync(saved, 'the app put this here');
   const script = `
-    import { startFakeTwitch } from './dev/fake-twitch.js';
-    import { main } from './dev/hidden-votes.js';
+    import { startFakeTwitch } from './dev/fake-twitch.ts';
+    import { main } from './dev/hidden-votes.ts';
     const fake = await startFakeTwitch({ interval: 0 });
     fake.addTerm('my own word');
     process.on('message', (text) => (text === 'approve' ? fake.approve() : fake.type(text, { id: '777', name: 'SecondAccount' })));

@@ -1,10 +1,10 @@
-// Everything here runs against dev/fake-twitch.js, a local stand-in. Nothing talks to the real Twitch.
+// Everything here runs against dev/fake-twitch.ts, a local stand-in. Nothing talks to the real Twitch.
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startFakeTwitch } from '../dev/fake-twitch.js';
+import { startFakeTwitch } from '../dev/fake-twitch.ts';
 import { createTwitchAuth } from '../twitch-auth.ts';
 import { createTwitchAdapter } from '../adapters/twitch.ts';
 

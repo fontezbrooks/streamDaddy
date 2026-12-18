@@ -14,9 +14,9 @@
     "check": "tsc -p tsconfig.json && tsc -p tsconfig.node.json && node --test shared/test/checks/type-rules.test.ts",
     "test:pages": "node --test \"shared/test/pages/*.test.ts\"",
     "verify": "bun run check && bun run test && bun run build && bun run test:pages",
-    "fake-twitch": "node shared/dev/fake-twitch.js",
-    "fake-youtube": "node shared/dev/fake-youtube.js",
-    "test-hidden-votes": "node shared/dev/hidden-votes.js"
+    "fake-twitch": "node shared/dev/fake-twitch.ts",
+    "fake-youtube": "node shared/dev/fake-youtube.ts",
+    "test-hidden-votes": "node shared/dev/hidden-votes.ts"
   },
   "dependencies": {
     "react": "^19.3.1",

@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../../../shared/server.ts';
 import { createYouTubeAdapter, LAST_WAIT_SECONDS } from '../../../shared/adapters/youtube.ts';
-import { startFakeYouTube, typingInto } from '../../../shared/dev/fake-youtube.js';
+import { startFakeYouTube, typingInto } from '../../../shared/dev/fake-youtube.ts';
 
 const TOKEN = 'test-token';
 const YOUTUBE_KEY = 'SECRET-YOUTUBE-KEY';

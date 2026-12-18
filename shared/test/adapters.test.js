@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createYouTubeAdapter, parseYouTubeItem, unitsFor, quotaDay, quotaHours, LAST_WAIT_SECONDS } from '../adapters/youtube.ts';
-import { startFakeYouTube } from '../dev/fake-youtube.js';
+import { startFakeYouTube } from '../dev/fake-youtube.ts';
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 /** Long enough for a request to the stand-in to have been made, if one was going to be. */
@@ -316,7 +316,7 @@ test('YouTube quota: how many hours the free 10,000 units last', () => {
   assert.equal(quotaHours(60, 130, 5_000).toFixed(1), '6.0', 'half as long when YouTube does not push and is read every 5 seconds');
 });
 
-// --- YouTube against the local stand-in for its API (shared/dev/fake-youtube.js) ---
+// --- YouTube against the local stand-in for its API (shared/dev/fake-youtube.ts) ---
 
 const KEY = 'SECRETKEY';
 const T0 = Date.parse('2026-12-15T18:00:00.000Z');

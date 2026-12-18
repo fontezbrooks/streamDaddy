@@ -6,11 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp, SETTINGS_FILE, OLD_TWITCH_TOKEN_FILE } from '../server.ts';
-import { startFakeTwitch } from '../dev/fake-twitch.js';
+import { startFakeTwitch } from '../dev/fake-twitch.ts';
 import { createTwitchAuth } from '../twitch-auth.ts';
 import { createTwitchAdapter } from '../adapters/twitch.ts';
 import { createYouTubeAdapter, LAST_WAIT_SECONDS } from '../adapters/youtube.ts';
-import { startFakeYouTube, typingInto } from '../dev/fake-youtube.js';
+import { startFakeYouTube, typingInto } from '../dev/fake-youtube.ts';
 
 let app, base;
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -143,7 +143,7 @@ test('pages never build HTML from chat data', () => {
   }
 });
 
-// --- Connect Twitch, against the local fake (dev/fake-twitch.js). Nothing here talks to the real Twitch. ---
+// --- Connect Twitch, against the local fake (dev/fake-twitch.ts). Nothing here talks to the real Twitch. ---
 
 const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
 const until = async (check, what) => {

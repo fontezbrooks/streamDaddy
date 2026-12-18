@@ -194,7 +194,7 @@ shared/                       what both games use
   server.ts                   HTTP server, live updates, control token, saved settings, start-up
   adapters/                   simulator, Twitch, YouTube
   twitch-auth.ts, rng.ts
-  dev/fake-twitch.js
+  dev/fake-twitch.ts
 games/trapdoors/              game.ts, its tests, and web/ for its pages
 games/rock-paper-scissors/    rps.ts, its tests, and web/ for its React pages
 ```
