@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createGame } from '../game.ts';
-import { phaseText, timerText } from '../web/src/view.js';
+import { phaseText, timerText } from '../web/src/view.ts';
 
 const T0 = 1_000_000;
 const join = (game, name) => game.handleChat({ platform: 'sim', userId: name, displayName: name, text: '!join' }, T0);

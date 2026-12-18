@@ -1,9 +1,10 @@
 // Choosing a game. When a round or match is on in the other one, the page asks before it ends it.
 import { useEffect, useRef, useState } from 'react';
-import { Button, Card, ErrorLine, Row, Warning } from './components';
-import { useAction } from './control';
-import { GAMES } from './games';
-import type { GameName, PublicState } from './live';
+import { Button, Card, ErrorLine, Row, Warning } from './components.tsx';
+import { useAction } from './control.ts';
+import { GAMES } from './games.ts';
+import type { PublicState } from '../messages.ts';
+import type { GameName } from '../types.ts';
 
 interface Choice {
   /** Selects the game and opens its dashboard, or asks first. */
@@ -32,7 +33,7 @@ export function useChooseGame(state: PublicState): Choice {
     choose(name) {
       if (name === state.game) return open(name);
       if (!state.isOn) return void select(name, false);
-      askedFrom.current = document.activeElement as HTMLElement | null;
+      askedFrom.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setAsking(name);
     },
     answer(isYes) {

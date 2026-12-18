@@ -1,4 +1,8 @@
-/* Trapdoors' full view and overlay. The colours are tokens, from shared/ui/tokens.css. */
+/* Trapdoors' full view and overlay. The colours are tokens. The imports are here and not in the pages, so that the build
+   keeps this order: what is below comes after the player chip. */
+@import '../../../../shared/ui/tokens.css';
+@import '../../../../shared/ui/player-chip.css';
+
 :root { font-family: var(--font); color: var(--ink); }
 * { box-sizing: border-box; }
 body { margin: 0; }

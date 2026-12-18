@@ -1,11 +1,17 @@
 // The match as viewers see it: the full view (1920×1080) and the small overlay (400×300) are this one
 // component at two sizes. It is drawn from the public state alone, so it cannot know the split before the
 // reveal: until then both hands are the same fist with the same pump, whatever was voted.
-import { useMemo, type CSSProperties } from 'react';
-import { Hand } from './Hand';
-import { STREAMER, type Match, type Side } from './live';
-import { clock, clutchName, lastWinnerText, overDetail, pickNote, pump, scoreLine, shownHand, sideNames, splitText, streakText, verdict } from './view.js';
+import { useMemo } from 'react';
+import type { StateOf } from '../../../../shared/messages.ts';
+import type { Side } from '../../types.ts';
+import { Hand } from './Hand.tsx';
+import { STREAMER, clock, clutchName, lastWinnerText, overDetail, pickNote, pump, scoreLine, shownHand, sideNames, splitText, streakText, verdict } from './view.ts';
 import './stage.css';
+
+// The two times of the fist pump, which the stylesheet takes from the page.
+declare module 'react' {
+  interface CSSProperties { '--rps-beat'?: string; '--rps-delay'?: string }
+}
 
 const MAX_REPLAYS = 2;
 const HOW_TO_JOIN = 'Type !join in chat';
@@ -13,7 +19,7 @@ const HOW_TO_VOTE = 'Type !rock, !paper or !scissors';
 const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? '' : 's'}`;
 
 type Props = {
-  match: Match;
+  match: StateOf<'rps'>;
   /** the server's time */
   now: number;
   view: 'full' | 'overlay';
@@ -26,7 +32,7 @@ function SideColumn({ match, view, side }: SideProps) {
   const isFull = view === 'full';
   const isRevealed = phase === 'reveal' && result !== null;
   const hand = shownHand(match, side);
-  const split = isRevealed ? result.split[side] : undefined;
+  const split = isRevealed && side !== STREAMER ? result.split[side] : undefined;
   return (
     <div className={`rps-side rps-${side}`}>
       <p className="rps-name">{sideNames(match)[side]}</p>
@@ -34,7 +40,7 @@ function SideColumn({ match, view, side }: SideProps) {
         <Hand hand={hand ?? 'rock'} isMirrored={side === match.sides[1]} label={isRevealed ? hand ?? 'no vote' : 'fist'} />
       </div>
       {/* The streamer's line is the same words every round: whether there is a pick yet is as private as the pick. */}
-      {isFull && !isRevealed && <p className="rps-count">{side === STREAMER ? 'Picks in secret' : `${plural(match.voters[side], 'vote')} in`}</p>}
+      {isFull && !isRevealed && <p className="rps-count">{side === STREAMER ? 'Picks in secret' : `${plural(match.voters[side] ?? 0, 'vote')} in`}</p>}
       {isFull && isRevealed && (
         <div className="rps-split">
           {split && <p>{splitText(split)}</p>}
@@ -57,7 +63,7 @@ function Joining({ match, view, left }: Pick<Props, 'match' | 'view'> & { left: 
             <p className="rps-name">{sideNames(match)[side]}</p>
             <p className="rps-joined">{side === STREAMER ? 'Ready' : `${match.joined[side]} in`}</p>
             {/* A name can be there twice, so its place is part of the key. */}
-            {view === 'full' && <p className="rps-newest">{match.newest[side].map((name, place) => <span key={`${place} ${name}`}>{name}</span>)}</p>}
+            {view === 'full' && <p className="rps-newest">{match.newest[side]?.map((name, place) => <span key={`${place} ${name}`}>{name}</span>)}</p>}
           </div>
         ))}
       </div>
@@ -91,7 +97,7 @@ export function Stage({ match, now, view }: Props) {
   if (phase === 'idle' && view === 'overlay') return null;
 
   const left = endsAt === null ? '' : clock(endsAt - now);
-  const pumpStyle = beat ? ({ '--rps-beat': `${beat.beatMs}ms`, '--rps-delay': `${beat.delayMs}ms` } as CSSProperties) : undefined;
+  const pumpStyle = beat ? { '--rps-beat': `${beat.beatMs}ms`, '--rps-delay': `${beat.delayMs}ms` } : undefined;
   const said = phase === 'reveal' && result ? verdict(result, sideNames(match)) : null;
   const score = scoreLine(match);
   const clutch = clutchName(match);

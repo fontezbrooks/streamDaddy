@@ -1,9 +1,9 @@
 // The cards both dashboards have: which real chats play, the settings form, the OBS addresses and the fake chatters.
 import { useState, type FormEvent, type ReactNode } from 'react';
-import { Button, Card, Check, ErrorLine, Hint, Row, Warning } from './components';
-import { useAction, type Action } from './control';
-import type { PublicState } from './live';
-import { realChatsLine } from './words.js';
+import { Button, Card, Check, ErrorLine, Hint, Row, Warning } from './components.tsx';
+import { useAction, type Action } from './control.ts';
+import { realChatsLine } from './words.ts';
+import type { PublicState } from '../messages.ts';
 
 /** Says which real chats are in the round or match, and says plainly when there are none. */
 export function RealChats({ state, word }: { state: PublicState; word: 'round' | 'match' }) {

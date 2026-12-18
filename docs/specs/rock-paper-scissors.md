@@ -195,7 +195,7 @@ shared/                       what both games use
   adapters/                   simulator, Twitch, YouTube
   twitch-auth.ts, rng.ts
   dev/fake-twitch.js
-games/trapdoors/              game.ts, its plain pages, its tests
+games/trapdoors/              game.ts, its tests, and web/ for its pages
 games/rock-paper-scissors/    rps.ts, its tests, and web/ for its React pages
 ```
 
@@ -208,7 +208,7 @@ games/rock-paper-scissors/    rps.ts, its tests, and web/ for its React pages
 
 - **New pages in React:** `games/rock-paper-scissors/web/` with Vite and TypeScript, installed and built with bun, served as built files by the existing server. The match dashboard, full view and overlay are all new pages, so they follow your rule.
 - **Not Next.js.** OBS and one browser tab load these pages from 127.0.0.1. There is no routing, no server rendering and nothing to deploy, so Next.js would add a second server for no gain.
-- **The Trapdoors pages stay plain HTML.** Porting them changes nothing a player sees.
+- **The Trapdoors pages stay plain HTML.** Porting them changes nothing a player sees. (Since 18 December 2026 they go through the same build, because their script is TypeScript. There is still no React in them.)
 - **The server stays Node with no dependencies.** It is not a new project.
 - **The cost:** "nothing to install" stops being true for rock paper scissors. Starting that game needs one install and one build step. Trapdoors alone still needs neither.
 
@@ -246,7 +246,7 @@ While building step 2:
 While building step 3:
 
 - **The addresses in OBS do not change.** `/full` and `/overlay` are answered with the selected game's page. A page that is open when the Game setting changes reloads itself, because the two games' pages are different files. The other way considered was one page holding both games; it would have put React into Trapdoors' plain pages.
-- **If rock paper scissors is selected but not built,** those two addresses answer with the Trapdoors pages, which show nothing while another game is selected. An error page inside an OBS source would be worse.
+- **If the selected game's page is not built,** those two addresses say what to run, as the dashboards do. (Until 18 December 2026 they answered with the Trapdoors pages, which needed no build then. Every start builds all pages, so this is only seen when the built files were taken away.)
 - **One page is both views.** The full view and the overlay are one React component at two sizes; the address decides which. The dashboard shows the same component as a copy of the overlay.
 - **The split request is `POST /api/split`,** an action like the others: it needs the control token and must come from the dashboard's own address. It reads the votes and changes nothing, so the pages are sent nothing because of it. It is refused while Trapdoors is selected. After the reveal it returns the split that is public by then.
 - **Show the split asks once a second while it is on,** and not at all before the click or after it is hidden. It lives in the page's memory only.
@@ -413,7 +413,7 @@ This changes what is said above:
 Fontez played the first match with the real Twitch and YouTube chats at once. Then no new match would start, the button did nothing, and the split requests piled up with no answer. This changes what is said above:
 
 - **The cause.** A browser opens at most six connections to one address, for all its tabs together, and each open page held one for its live stream. With six pages open nothing else got through. This was reproduced with stand-in chats; how many pages were open in that match is not known. The server was not at fault: it answers the split in every stage.
-- **A tab nobody looks at lets go of its stream,** and gets the whole state again when it is looked at. In OBS the stream stays open: OBS has connections of its own, and a source must be right the moment its scene is shown. Both games' pages use the one `shared/ui/stream.js`.
+- **A tab nobody looks at lets go of its stream,** and gets the whole state again when it is looked at. In OBS the stream stays open: OBS has connections of its own, and a source must be right the moment its scene is shown. Both games' pages use the one `shared/ui/stream.ts`.
 - **Show the split asks again a second after the last answer,** so never two at once. Every request from a page is given up on after 5 seconds, and the page says why.
 - **Auto rematch is off at every start.** It was kept like the other settings, so once on it opened matches by itself at the next stream too. Trapdoors' auto works the same way. The switch is under the match buttons and applies at once. The rounds inside a match still follow on by themselves.
 - **The full view is no longer empty between matches.** It says "Next match soon" and names the last winner, as Trapdoors' does, or "Waiting for the streamer" before anybody has won. The overlay stays empty.

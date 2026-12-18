@@ -11,17 +11,13 @@
     "skipLibCheck": true,
 
     "strict": true,
-    // Off until the pages are ported: "noUncheckedIndexedAccess" finds 13 places in them today.
+    "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
     "noImplicitOverride": true,
     "noFallthroughCasesInSwitch": true,
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
-    "allowImportingTsExtensions": true,
-
-    // Until the last JavaScript of the pages is ported.
-    "allowJs": true,
-    "checkJs": true
+    "allowImportingTsExtensions": true
   },
   "include": ["shared/ui", "shared/home", "games/*/web"],
   "exclude": ["**/dist"]

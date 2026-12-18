@@ -1,5 +1,4 @@
-// Which file answers which address. The home page and the dashboards are React, built by `bun run build` into dist/;
-// Trapdoors' full view and overlay are plain files and need no build.
+// Which file answers which address. Every page is built by `bun run build` into dist/.
 import { readFile } from 'node:fs/promises';
 import { at, entryOf } from './read.ts';
 import type { GameName } from './types.ts';
@@ -15,20 +14,16 @@ const DASHBOARDS: Readonly<Record<string, string>> = {
   '/trapdoors': 'games/trapdoors/web/index.html',
   '/rps': 'games/rock-paper-scissors/web/index.html',
 };
-const RPS_STAGE = 'games/rock-paper-scissors/web/stage.html';
+/**
+ * The pages shown on stream, for each game. The addresses are the ones a streamer put in OBS. They show the selected
+ * game's page, so they never have to change.
+ */
+const STAGES: Readonly<Record<GameName, Readonly<Record<string, string>>>> = {
+  trapdoors: { '/full': 'games/trapdoors/web/full.html', '/overlay': 'games/trapdoors/web/overlay.html' },
+  rps: { '/full': 'games/rock-paper-scissors/web/stage.html', '/overlay': 'games/rock-paper-scissors/web/stage.html' },
+};
 const ASSET = /^\/assets\/([\w-]+\.(js|css))$/;
 const TYPES: Readonly<Record<string, string>> = { html: 'text/html', js: 'text/javascript', css: 'text/css' };
-// The addresses a streamer put in OBS. They show the selected game's page, so they never have to change.
-const STAGE_PATHS = ['/full', '/overlay'];
-const PLAIN: Readonly<Record<string, string>> = {
-  '/full': 'games/trapdoors/public/full.html',
-  '/overlay': 'games/trapdoors/public/overlay.html',
-  '/client.js': 'games/trapdoors/public/client.js',
-  '/style.css': 'games/trapdoors/public/style.css',
-  '/ui/stream.js': 'shared/ui/stream.js',
-  '/ui/tokens.css': 'shared/ui/tokens.css',
-  '/ui/player-chip.css': 'shared/ui/player-chip.css',
-};
 
 const typeOf = (file: string): string => `${TYPES[file.slice(file.lastIndexOf('.') + 1)]}; charset=utf-8`;
 
@@ -64,15 +59,11 @@ export function createPages({ token, builtDir = new URL('dist/', REPO_ROOT) }: P
         const body = await built(`assets/${asset}`);
         return body === null ? { error: 'Not found.' } : { body, type: typeOf(asset) };
       }
-      if (game === 'rps' && STAGE_PATHS.includes(path)) {
-        // Sent as it is: a page shown on stream never gets the control token.
-        const body = await built(RPS_STAGE);
-        if (body !== null) return { body, type: typeOf(RPS_STAGE) };
-        // Not built: the Trapdoors page below answers instead, and shows nothing while another game is selected.
-      }
-      const plain = entryOf(PLAIN, path);
-      if (!plain) return { error: 'Not found.' };
-      return { body: await readFile(new URL(plain, REPO_ROOT), 'utf8'), type: typeOf(plain) };
+      const stage = entryOf(STAGES[game], path);
+      if (!stage) return { error: 'Not found.' };
+      // Sent as it is: a page shown on stream never gets the control token.
+      const page = await built(stage);
+      return page === null ? { error: NOT_BUILT } : { body: page, type: typeOf('.html') };
     },
   };
 }

@@ -5,9 +5,6 @@ import assert from 'node:assert/strict';
 import ts from 'typescript';
 import { files, read } from '../repo-files.ts';
 
-/** The casts that were here before this rule. They go when the pages are ported. Nothing is ever added. */
-const STILL_CAST = ['games/rock-paper-scissors/web/src/Stage.tsx: as', 'shared/ui/ChooseGame.tsx: as'];
-
 /** The ways around the type check in a TypeScript source, as "line: what". */
 function waysAround(source: string, name = 'source.ts'): string[] {
   const file = ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true);
@@ -60,5 +57,5 @@ test('no TypeScript source has any, a cast, a "!" for "not null" or a comment th
   const found = sources.flatMap((file) => waysAround(read(file), file).map((way) => `${file}:${way}`));
 
   assert.ok(sources.length > 16, 'it looked at the files');
-  assert.deepEqual(found.map((way) => way.replace(/:\d+: /, ': ')).sort(), STILL_CAST, `found:\n${found.join('\n')}\n`);
+  assert.deepEqual(found, []);
 });

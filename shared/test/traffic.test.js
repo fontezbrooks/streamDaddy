@@ -4,8 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { openStream } from '../ui/stream.js';
-import { post, repeat } from '../ui/requests.js';
+import { openStream } from '../ui/stream.ts';
+import { post, repeat } from '../ui/requests.ts';
 
 /** Stands in for the browser's EventSource. */
 class FakeSource {

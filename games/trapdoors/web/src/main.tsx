@@ -1,44 +1,18 @@
 // The Trapdoors dashboard. Everything shown comes from the public event stream; the buttons send control actions.
-import { OtherGameCard } from '../../../../shared/ui/ChooseGame';
-import { AutoSwitch, ObsCard, RealChats, SettingsCard, TestingCard } from '../../../../shared/ui/cards';
-import { Button, Card, ErrorLine, Field, Hint, Page, PlayerChip, Row, StatusLine, Timer } from '../../../../shared/ui/components';
-import { Connections } from '../../../../shared/ui/Connections';
-import { useAction } from '../../../../shared/ui/control';
-import { GAMES } from '../../../../shared/ui/games';
-import { useLive, type PublicState } from '../../../../shared/ui/live';
-import { render } from '../../../../shared/ui/render';
-import { PLATFORM_NAMES } from '../../../../shared/ui/words.js';
-import { MIN_PLAYERS, phaseText, timerText } from './view.js';
+import { OtherGameCard } from '../../../../shared/ui/ChooseGame.tsx';
+import { AutoSwitch, ObsCard, RealChats, SettingsCard, TestingCard } from '../../../../shared/ui/cards.tsx';
+import { Button, Card, ErrorLine, Field, Hint, Page, PlayerChip, Row, StatusLine, Timer } from '../../../../shared/ui/components.tsx';
+import { Connections } from '../../../../shared/ui/Connections.tsx';
+import { useAction } from '../../../../shared/ui/control.ts';
+import { GAMES } from '../../../../shared/ui/games.ts';
+import { useLive } from '../../../../shared/ui/live.ts';
+import { render } from '../../../../shared/ui/render.tsx';
+import { PLATFORM_NAMES } from '../../../../shared/ui/words.ts';
+import type { StateOf } from '../../../../shared/messages.ts';
+import type { Player, Settings } from '../../types.ts';
+import { MIN_PLAYERS, phaseText, timerText } from './view.ts';
 
-interface Player {
-  id: string;
-  name: string;
-  platform: string;
-  out: boolean;
-}
-
-interface Settings {
-  joinSeconds: number;
-  roundSeconds: number;
-  maxPlayers: number;
-  auto: boolean;
-}
-
-interface Round extends PublicState {
-  game: 'trapdoors';
-  phase: 'idle' | 'joining' | 'running' | 'finished';
-  players: Player[];
-  settings: Settings;
-  joinEndsAt: number | null;
-  reopenAt: number | null;
-  round: { startedAt: number; durationMs: number } | null;
-  winner: Omit<Player, 'out'> | null;
-  lastWinner: Omit<Player, 'out'> | null;
-  notice: string | null;
-}
-type ServerState = Round | (PublicState & { game: 'rps' });
-
-function RoundCard({ state, now }: { state: Round; now: number }) {
+function RoundCard({ state, now }: { state: StateOf<'trapdoors'>; now: number }) {
   const { act, error } = useAction();
   const { phase, players, lastWinner } = state;
   return (
@@ -72,7 +46,7 @@ function Settings({ settings }: { settings: Settings }) {
   );
 }
 
-function Players({ players, limit }: { players: Player[]; limit: number }) {
+function Players({ players, limit }: { players: readonly Player[]; limit: number }) {
   return (
     <Card title={`Players (${players.length} in, ${limit ? `the round starts at ${limit}` : 'no limit'})`}>
       {players.length === 0 && <Hint>Nobody yet.</Hint>}
@@ -104,7 +78,7 @@ function Testing() {
 }
 
 function Dashboard() {
-  const { state, isLive, now } = useLive<ServerState>();
+  const { state, isLive, now } = useLive();
   return (
     <Page game={GAMES.trapdoors.title} isLive={isLive} isLoaded={state !== null}>
       {state?.game === 'rps' && <OtherGameCard game="trapdoors" state={state} />}

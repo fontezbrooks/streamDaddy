@@ -3,9 +3,10 @@
 // page loads itself again when the server was restarted, and the buttons and forms of both dashboards do what they say.
 import { after, before, test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type Page, type Route } from 'playwright-core';
 import { createApp } from '../../server.ts';
 import { sameAsRecorded } from '../recorded.ts';
@@ -281,16 +282,19 @@ for (const { path, ...size } of VIEWS) {
   });
 
   test(`${path} stays as it is when the page of the other game is not built: it does not load itself over and over`, { timeout: 60_000 }, async (t) => {
-    const server = await serve(t, { pagesDir: mkdtempSync(join(tmpdir(), 'streamdaddy-pages-')) });
-    await server.send('settings', { game: 'rps' });
-    const { page, problems } = await open(t, server.base, path, size);
+    const pagesDir = mkdtempSync(join(tmpdir(), 'streamdaddy-pages-'));
+    cpSync(fileURLToPath(new URL('../../../dist', import.meta.url)), pagesDir, { recursive: true });
+    rmSync(join(pagesDir, 'games/rock-paper-scissors/web/stage.html'));
+    const server = await serve(t, { pagesDir });
+    const { page, problems } = await open(t, server.base, path, { ...size, beforeConnected: () => server.send('settings', { game: 'rps' }) });
     await page.evaluate(() => { document.documentElement.dataset.old = 'yes'; });
     for (const action of ['open', 'end', 'open', 'end']) {
       await server.send(action);
       await page.waitForFunction((newest) => document.documentElement.dataset.newest === newest, await server.newest());
     }
     assert.deepEqual(await page.evaluate(() => [document.documentElement.dataset.old, document.body.hidden]), ['yes', true]);
-    assert.deepEqual(problems, []);
+    // It asks for that page once, and Chrome writes each answer that is not there into the console.
+    assert.match(problems.join('\n'), new RegExp(`^${path}: .*404.*$`), 'one problem, and no other');
   });
 }
 

@@ -1,45 +1,31 @@
 // What the pages say, worked out from the public state. No React here, so `npm test` can run it with nothing installed.
+import type { Common, PublicState } from '../messages.ts';
+import type { ChatState, RealChat, TwitchSignIn } from '../types.ts';
 
-/** @type {Record<string, string>} */
-export const PLATFORM_NAMES = { twitch: 'Twitch', youtube: 'YouTube', sim: 'Fake chatter' };
-/** @type {Record<string, string>} */
-export const CHAT_NAMES = { twitch: 'Twitch chat', youtube: 'YouTube chat' };
-const REAL_CHATS = Object.keys(CHAT_NAMES);
+export const PLATFORM_NAMES: Readonly<Record<string, string>> = { twitch: 'Twitch', youtube: 'YouTube', sim: 'Fake chatter' };
+export const CHAT_NAMES: Readonly<Record<RealChat, string>> = { twitch: 'Twitch chat', youtube: 'YouTube chat' };
+const REAL_CHATS: readonly RealChat[] = ['twitch', 'youtube'];
 
-/**
- * @typedef {{platform: string, status: 'off' | 'connecting' | 'connected' | 'error', detail?: string}} ChatState
- * @typedef {{status: 'unconfigured' | 'manual' | 'idle' | 'pending' | 'connected', login: string | null, message: string}} TwitchSignIn
- * @typedef {{tone: 'ok' | 'bad' | 'plain', text: string}} Line
- */
+export interface Line { readonly tone: 'ok' | 'bad' | 'plain'; readonly text: string }
+
+export const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? '' : 's'}`;
 
 /**
- * @param {number} count
- * @param {string} word
+ * @param ms time left
+ * @returns minutes and seconds, rounded up, never below zero
  */
-export const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
-
-/**
- * @param {number} ms time left
- * @returns {string} minutes and seconds, rounded up, never below zero
- */
-export function clock(ms) {
+export function clock(ms: number): string {
   const seconds = Math.max(0, Math.ceil(ms / 1000));
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-/** @param {string[]} platforms */
-const chatList = (platforms) => platforms.map((platform) => CHAT_NAMES[platform]).join(' and ');
+const chatList = (platforms: readonly RealChat[]): string => platforms.map((platform) => CHAT_NAMES[platform]).join(' and ');
 
-/** @param {string | undefined} detail ends with a full stop, whoever wrote it */
-const sentence = (detail) => (detail ? ` ${detail[0].toUpperCase()}${detail.slice(1)}${/[.!?…]$/.test(detail) ? '' : '.'}` : '');
+/** @param detail ends with a full stop, whoever wrote it */
+const sentence = (detail: string | undefined): string => (detail ? ` ${detail.charAt(0).toUpperCase()}${detail.slice(1)}${/[.!?…]$/.test(detail) ? '' : '.'}` : '');
 
-/**
- * How Twitch is doing: the sign-in and the chat together. "Connected" is only said when the chat is being read.
- * @param {TwitchSignIn | undefined} signIn
- * @param {ChatState | undefined} chat
- * @returns {Line}
- */
-export function twitchLine(signIn, chat) {
+/** How Twitch is doing: the sign-in and the chat together. "Connected" is only said when the chat is being read. */
+export function twitchLine(signIn: TwitchSignIn | undefined, chat: ChatState | undefined): Line {
   const status = signIn?.status ?? 'unconfigured';
   if (status === 'unconfigured') return { tone: 'plain', text: 'Not set up.' };
   if (status === 'pending') return { tone: 'plain', text: 'Waiting for you to approve on Twitch…' };
@@ -50,13 +36,8 @@ export function twitchLine(signIn, chat) {
   return { tone: 'plain', text: `${who}. Connecting to the chat…${sentence(chat?.detail)}` };
 }
 
-/**
- * How YouTube is doing.
- * @param {{hasKey: boolean, videoId: string | null}} youtube
- * @param {ChatState | undefined} chat
- * @returns {Line}
- */
-export function youtubeLine(youtube, chat) {
+/** How YouTube is doing. */
+export function youtubeLine(youtube: Common['youtube'], chat: ChatState | undefined): Line {
   if (!youtube.hasKey) return { tone: 'plain', text: 'Needs an API key. You add it once.' };
   if (!youtube.videoId || chat?.status === 'off') return { tone: 'plain', text: 'No stream yet. Go live, then paste the link of the stream.' };
   if (chat?.status === 'connected') return { tone: 'ok', text: `Connected.${sentence(chat.detail)}` };
@@ -64,15 +45,12 @@ export function youtubeLine(youtube, chat) {
   return { tone: 'plain', text: 'Looking for the chat of the stream…' };
 }
 
-/**
- * Which real chats play: while a round or match is on, the ones it has; otherwise the ones the next one would have.
- * @param {{phase: string, realChats: string[], chats: ChatState[]}} state
- * @param {'round' | 'match'} word
- * @returns {{hasReal: boolean, text: string}}
- */
-export function realChatsLine({ phase, realChats, chats }, word) {
-  /** @param {string} platform */
-  const isConnected = (platform) => chats.some((chat) => chat.platform === platform && chat.status === 'connected');
+/** Which real chats play: while a round or match is on, the ones it has; otherwise the ones the next one would have. */
+export function realChatsLine(
+  { phase, realChats, chats }: Pick<PublicState, 'phase' | 'realChats' | 'chats'>,
+  word: 'round' | 'match',
+): { readonly hasReal: boolean; readonly text: string } {
+  const isConnected = (platform: RealChat): boolean => chats.some((chat) => chat.platform === platform && chat.status === 'connected');
   if (phase === 'idle' || phase === 'finished') {
     const ready = REAL_CHATS.filter(isConnected);
     if (ready.length) return { hasReal: true, text: `Real chats connected: ${chatList(ready)}.` };
