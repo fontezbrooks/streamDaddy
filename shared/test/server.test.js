@@ -79,6 +79,17 @@ test('other sites get no permission to read responses', async () => {
   assert.equal(res.headers.get('access-control-allow-origin'), null);
 });
 
+test('no answer may be put in a frame, taken for another type or kept by the browser', async () => {
+  const requests = [['/'], ['/full'], ['/assets/index-Ab_1-2.js'], ['/events'], ['/nothing'], ['/api/nope', { method: 'POST' }]];
+  for (const [path, options] of requests) {
+    const { headers, body } = await fetch(base + path, options);
+    await body.cancel();
+    assert.equal(headers.get('content-security-policy'), "default-src 'self'; frame-ancestors 'none'", path);
+    assert.equal(headers.get('x-content-type-options'), 'nosniff', path);
+    assert.equal(headers.get('cache-control'), 'no-store', path);
+  }
+});
+
 test('only the home page and the dashboards carry the control token', async () => {
   const page = async (path) => (await fetch(base + path)).text();
   for (const path of ['/', '/dashboard', '/trapdoors', '/rps']) assert.ok((await page(path)).includes(TOKEN), path);
