@@ -20,7 +20,8 @@ interface PostOptions {
  * It looks only at the outside and promises the whole type. The sender is our own server, started from the same files,
  * and both sides are checked against messages.ts.
  */
-const isReply = <Data>(answer: unknown): answer is Reply<Data> => typeof answer === 'object' && answer !== null;
+const isReply = <Data>(answer: unknown): answer is Reply<Data> => typeof answer === 'object' && answer !== null
+  && 'success' in answer && 'error' in answer && (answer.success === true || typeof answer.error === 'string');
 
 /** Sends one action. It never throws and it always ends: what went wrong is in `error`, in words for the page. */
 export async function post<Name extends keyof Answers>(
@@ -36,8 +37,8 @@ export async function post<Name extends keyof Answers>(
       signal: AbortSignal.timeout(limitMs),
     });
     const reply: unknown = await response.json();
-    if (!isReply<Answers[Name]>(reply)) return { data: null, error: UNREACHABLE };
-    return reply.success ? { data: reply.data ?? null, error: null } : { data: null, error: reply.error ?? 'The server refused.' };
+    if (!isReply<Answers[Name]>(reply)) return { data: null, error: 'The server refused.' };
+    return reply.success ? { data: reply.data, error: null } : { data: null, error: reply.error };
   } catch (error) {
     return { data: null, error: error instanceof DOMException && error.name === 'TimeoutError' ? NO_ANSWER : UNREACHABLE };
   }
