@@ -1,10 +1,10 @@
 // The chats, the same on the home page and on both dashboards: how each one is doing, the Twitch sign-in and the
 // link of the YouTube stream. The connections belong to the server, so they stay when the game is changed.
 import { useState, type FormEvent } from 'react';
-import { Button, Card, ErrorLine, Field, Hint, Part, Row, StatusLine, Warning } from './components';
-import { useAction } from './control';
-import type { PublicState } from './live';
-import { twitchLine, youtubeLine } from './words.js';
+import { Button, Card, ErrorLine, Field, Hint, Part, Row, StatusLine, Warning } from './components.tsx';
+import { useAction } from './control.ts';
+import { twitchLine, youtubeLine } from './words.ts';
+import type { PublicState } from '../messages.ts';
 import type { SignInCode } from '../types.ts';
 
 const timeOf = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });

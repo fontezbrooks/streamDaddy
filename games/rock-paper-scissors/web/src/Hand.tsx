@@ -1,6 +1,6 @@
 // The three hands: our own shapes, one set, drawn pointing right. The right side is the same drawing mirrored.
 // No emoji and no logos. The colour is the side's, set in the stylesheet.
-import type { Hand as HandName } from './live';
+import type { Hand as HandName } from '../../types.ts';
 
 interface Part {
   x: number;

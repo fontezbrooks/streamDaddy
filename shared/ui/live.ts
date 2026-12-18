@@ -1,36 +1,11 @@
-// The live connection every React page uses, and what the server sends to all of them whichever game is selected.
-// The public event stream needs no token. It never carries a vote or the streamer's pick before the reveal.
+// The live connection every React page uses. The public event stream needs no token. It never carries a vote or the
+// streamer's pick before the reveal.
 import { useEffect, useRef, useState } from 'react';
 import { openStream } from './stream.js';
-import type { ChatState, TwitchSignIn } from './words.js';
+import type { PublicState } from '../messages.ts';
 
-export type GameName = 'trapdoors' | 'rps';
-
-export interface PublicState {
-  /** The selected game: the one that hears chat and is shown on stream. */
-  game: GameName;
-  phase: string;
-  /** A round or match that choosing the other game would cut short. */
-  isOn: boolean;
-  /** Every chat with its real state. `sim` is the fake chatters. */
-  chats: ChatState[];
-  /** The real chats in the round or match that is on. */
-  realChats: string[];
-  twitch?: TwitchSignIn;
-  /** Whether there is an API key, never the key. `videoId` is the stream that was pasted. */
-  youtube: { hasKey: boolean; videoId: string | null };
-  /** What a round or match costs of YouTube's daily quota, by the server's count. */
-  youtubeNote: string | null;
-  /** Set when the quota could run out. */
-  youtubeWarning: string | null;
-  /** Changes when the server restarts. */
-  bootId: string;
-  /** The server's clock. */
-  now: number;
-}
-
-export interface Live<State> {
-  state: State | null;
+export interface Live {
+  state: PublicState | null;
   isLive: boolean;
   /** The server's time now: its last time stamp plus the time this page has measured since. */
   now: number;
@@ -39,16 +14,16 @@ export interface Live<State> {
 const CLOCK_MS = 250;
 
 /** The public event stream, redrawn four times a second so countdowns run from the server's clock. */
-export function useLive<State extends { bootId: string; now: number } = PublicState>(): Live<State> {
-  const [state, setState] = useState<State | null>(null);
+export function useLive(): Live {
+  const [state, setState] = useState<PublicState | null>(null);
   const [isLive, setIsLive] = useState(false);
   const [, setBeat] = useState(0);
   const receivedAt = useRef(0);
   const bootId = useRef<string | null>(null);
 
   useEffect(() => {
-    const close = openStream<State>({
-      onState(next) {
+    const close = openStream({
+      onState(next: PublicState) {
         // A restarted server has a new control token and perhaps new pages, so the page must reload.
         if (bootId.current && next.bootId !== bootId.current) return location.reload();
         bootId.current = next.bootId;

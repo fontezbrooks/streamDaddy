@@ -1,7 +1,7 @@
 // What the Trapdoors dashboard says, worked out from the public state. No React here, so `npm test` can run it
 // with nothing installed.
 import type { Round, TrapdoorsState, Winner } from '../../types.ts';
-import { clock, plural } from '../../../../shared/ui/words.js';
+import { clock, plural } from '../../../../shared/ui/words.ts';
 
 export const MIN_PLAYERS = 2;
 const PHASE_TEXT = {

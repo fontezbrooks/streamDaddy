@@ -1,7 +1,7 @@
 // What the overlay and the full view work out from the public state, kept apart from React so it can be tested here.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { clock, shownHand, verdict, pump, PUMPS, sideNames, pickNote, splitText, whyWon, scoreLine, clutchName, streakText, overDetail, lastWinnerText } from '../web/src/view.js';
+import { clock, shownHand, verdict, pump, PUMPS, sideNames, pickNote, splitText, whyWon, scoreLine, clutchName, streakText, overDetail, lastWinnerText } from '../web/src/view.ts';
 
 const SIDE_NAMES = { twitch: 'Twitch chat', youtube: 'YouTube chat' };
 const result = (twitch, youtube, outcome) => ({ hands: { twitch, youtube }, tied: { twitch: false, youtube: false }, outcome });

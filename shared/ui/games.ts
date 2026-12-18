@@ -1,5 +1,5 @@
 // The games, as the home page and the dashboards name them.
-import type { GameName } from './live';
+import type { GameName } from '../types.ts';
 
 export interface Game {
   name: GameName;

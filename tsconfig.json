@@ -11,7 +11,7 @@
     "skipLibCheck": true,
 
     "strict": true,
-    // Off until the pages are ported: "noUncheckedIndexedAccess" finds 13 places in them today.
+    "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
     "noImplicitOverride": true,
     "noFallthroughCasesInSwitch": true,

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { twitchLine, youtubeLine, realChatsLine } from '../ui/words.js';
+import { twitchLine, youtubeLine, realChatsLine } from '../ui/words.ts';
 
 const chat = (platform, status, detail) => ({ platform, status, detail });
 const signIn = (status, login = null) => ({ status, login, message: '' });

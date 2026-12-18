@@ -4,18 +4,20 @@
 // sent from here and never shown back: the page keeps "picked" and not the hand. Names come from strangers;
 // React writes them as plain text.
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { OtherGameCard } from '../../../../shared/ui/ChooseGame';
-import { AutoSwitch, ObsCard, RealChats, SettingsCard, TestingCard } from '../../../../shared/ui/cards';
-import { Button, Card, ErrorLine, Field, Hint, Page, Row, Select, StatusLine } from '../../../../shared/ui/components';
-import { Connections } from '../../../../shared/ui/Connections';
-import { post, useAction } from '../../../../shared/ui/control';
-import { GAMES } from '../../../../shared/ui/games';
-import { useLive } from '../../../../shared/ui/live';
+import { OtherGameCard } from '../../../../shared/ui/ChooseGame.tsx';
+import { AutoSwitch, ObsCard, RealChats, SettingsCard, TestingCard } from '../../../../shared/ui/cards.tsx';
+import { Button, Card, ErrorLine, Field, Hint, Page, Row, Select, StatusLine } from '../../../../shared/ui/components.tsx';
+import { Connections } from '../../../../shared/ui/Connections.tsx';
+import { post, useAction } from '../../../../shared/ui/control.ts';
+import { GAMES } from '../../../../shared/ui/games.ts';
+import { useLive } from '../../../../shared/ui/live.ts';
 import { repeat } from '../../../../shared/ui/requests.ts';
-import { render } from '../../../../shared/ui/render';
-import { Stage } from './Stage';
-import { CHATS, HANDS, STREAMER, type Hand, type Match, type Result, type ServerState, type Settings, type Side, type Split } from './live';
-import { clock, overDetail, scoreLine, sideNames, streakText } from './view.js';
+import { render } from '../../../../shared/ui/render.tsx';
+import type { StateOf } from '../../../../shared/messages.ts';
+import type { RealChat } from '../../../../shared/types.ts';
+import type { Hand, PerSide, Result, Settings, Sides, Split } from '../../types.ts';
+import { Stage } from './Stage.tsx';
+import { CHATS, HANDS, STREAMER, clock, overDetail, scoreLine, sideNames, streakText } from './view.ts';
 
 const WINS: Record<Hand, string> = { rock: 'Rock crushes scissors', paper: 'Paper covers rock', scissors: 'Scissors cut paper' };
 const FAKES_PER_PRESS = 5;
@@ -23,21 +25,22 @@ const SPLIT_MS = 1000;
 const NO_VOTES: Record<Hand, number> = { rock: 0, paper: 0, scissors: 0 };
 const POINTS = [[1, '1 (one round)'], [2, '2 (best of three)'], [3, '3 (best of five)']] as const;
 
-type Names = Record<string, string>;
+type Match = StateOf<'rps'>;
+type Names = PerSide<string>;
 const VERSUS = [
   ['auto', 'Decided by the connected chats'],
   ['chats', 'Two chats (to test with fake chatters)'],
   ['streamer', 'One chat against you (to test with fake chatters)'],
 ] as const;
-const chatsOf = (match: Match): Side[] => match.sides.filter((side) => side !== STREAMER);
+const chatsOf = (match: Match): RealChat[] => match.sides.filter((side) => side !== STREAMER);
 /** The vote needs a player in every chat of the match. */
-const canStart = (match: Match): boolean => chatsOf(match).every((side) => match.joined[side] > 0);
-const votesText = (votes: Record<Hand, number>): string => HANDS.map((hand) => `${hand} ${votes[hand]}`).join(', ');
+const canStart = (match: Match): boolean => chatsOf(match).every((side) => (match.joined[side] ?? 0) > 0);
+const votesText = (votes: Readonly<Record<Hand, number>>): string => HANDS.map((hand) => `${hand} ${votes[hand]}`).join(', ');
 
-function resultLines({ hands, split, tied, outcome, house, clutch }: Result, sides: Side[], names: Names): string[] {
+function resultLines({ hands, split, tied, outcome, house, clutch }: Result, sides: Sides, names: Names): string[] {
   const thrown = sides.map((side) => {
     const hand = hands[side];
-    const votes = split[side];
+    const votes = side === STREAMER ? undefined : split[side];
     if (!votes) return house ? `You did not pick in time, so the house picked for you: ${hand}.` : hand ? `You threw ${hand}.` : 'You did not pick.';
     const how = hand === null ? 'threw nothing: nobody voted' : `threw ${hand}${tied[side] ? ' (the side was split, so the hand was a random pick among its top hands)' : ''}`;
     return `${names[side]} ${how}.${hand === null ? '' : ` Votes: ${votesText(votes)}.`}`;
@@ -64,10 +67,12 @@ function matchLines(match: Match, left: string): string[] {
     case 'joining': {
       const ready = canStart(match);
       const needed = isAgainstStreamer ? 'in the chat' : 'on each side';
+      const [chat] = chats;
+      const newestOf = (side: RealChat): readonly string[] => match.newest[side] ?? [];
       return [
-        `${isAgainstStreamer ? `This match is ${names[chats[0]]} against you. ` : ''}Joining is open. Viewers type !join in chat.`,
+        `${isAgainstStreamer ? `This match is ${chat && names[chat]} against you. ` : ''}Joining is open. Viewers type !join in chat.`,
         ready ? `The vote opens in ${left}.` : `Waiting for at least one player ${needed}: ${left}. The countdown restarts a few times, then joining closes.`,
-        ...chats.map((side) => `${names[side]}: ${match.joined[side]} joined${match.newest[side].length ? `. Newest: ${match.newest[side].join(', ')}` : ''}.`),
+        ...chats.map((side) => `${names[side]}: ${match.joined[side]} joined${newestOf(side).length ? `. Newest: ${newestOf(side).join(', ')}` : ''}.`),
       ];
     }
     case 'vote':
@@ -223,7 +228,7 @@ function SplitCard({ match }: { match: Match }) {
 function Testing({ match }: { match: Match }) {
   const { act, error } = useAction();
   // Fake chatters stand in for the chats of the match that is on, or for either chat when none is.
-  const sides: Side[] = match.phase === 'idle' ? CHATS : chatsOf(match);
+  const sides: readonly RealChat[] = match.phase === 'idle' ? CHATS : chatsOf(match);
   const names: Names = sideNames({ phase: match.phase, sides, result: null });
   const say = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -238,7 +243,7 @@ function Testing({ match }: { match: Match }) {
       <form onSubmit={say}>
         <Row>
           <Field label="Name" name="name" maxLength={60} defaultValue="Tester" />
-          <Select label="Side" name="side" options={sides.map((side) => [side, names[side]] as const)} />
+          <Select label="Side" name="side" options={sides.map((side) => [side, names[side] ?? side] as const)} />
           <Field label="Message" name="text" maxLength={200} defaultValue="!join" />
           <Button type="submit">Send as chatter</Button>
         </Row>
@@ -249,7 +254,7 @@ function Testing({ match }: { match: Match }) {
 }
 
 function Dashboard() {
-  const { state, isLive, now } = useLive<ServerState>();
+  const { state, isLive, now } = useLive();
   const match = state?.game === 'rps' ? state : null;
   return (
     <Page game={GAMES.rps.title} isLive={isLive} isLoaded={state !== null}>

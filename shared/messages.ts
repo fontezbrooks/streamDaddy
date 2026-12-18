@@ -1,7 +1,7 @@
 // What goes between the server and the pages. Types only: load it with `import type`.
 import type { RpsState, Split } from '../games/rock-paper-scissors/types.ts';
 import type { TrapdoorsState } from '../games/trapdoors/types.ts';
-import type { ChatState, RealChat, SignInCode, TwitchSignIn } from './types.ts';
+import type { ChatState, GameName, RealChat, SignInCode, TwitchSignIn } from './types.ts';
 
 /** What every page is sent, whichever game is selected. */
 export interface Common {
@@ -29,6 +29,9 @@ export interface Common {
  * the streamer's pick before the reveal.
  */
 export type PublicState = ({ readonly game: 'trapdoors' } & TrapdoorsState & Common) | ({ readonly game: 'rps' } & RpsState & Common);
+
+/** The message while this game is selected. */
+export type StateOf<Name extends GameName> = Extract<PublicState, { readonly game: Name }>;
 
 /** Each action of /api and what it answers. Null: nothing but that it worked. */
 export interface Answers {

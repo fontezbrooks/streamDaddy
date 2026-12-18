@@ -1,14 +1,16 @@
 // The home page: choose a game, and connect the chats both games use.
 import type { ReactNode } from 'react';
-import { Hand } from '../../games/rock-paper-scissors/web/src/Hand';
+import { Hand } from '../../games/rock-paper-scissors/web/src/Hand.tsx';
 import '../../games/rock-paper-scissors/web/src/stage.css';
-import { AskFirst, useChooseGame } from '../ui/ChooseGame';
-import { ObsCard } from '../ui/cards';
-import { Button, Page, PlayerChip } from '../ui/components';
-import { Connections } from '../ui/Connections';
-import { GAMES } from '../ui/games';
-import { useLive, type GameName, type PublicState } from '../ui/live';
-import { render } from '../ui/render';
+import { AskFirst, useChooseGame } from '../ui/ChooseGame.tsx';
+import { ObsCard } from '../ui/cards.tsx';
+import { Button, Page, PlayerChip } from '../ui/components.tsx';
+import { Connections } from '../ui/Connections.tsx';
+import { GAMES } from '../ui/games.ts';
+import { useLive } from '../ui/live.ts';
+import { render } from '../ui/render.tsx';
+import type { PublicState } from '../messages.ts';
+import type { GameName } from '../types.ts';
 import './home.css';
 
 /** The end of a Trapdoors round, as its full view shows it. */

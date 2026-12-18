@@ -1,15 +1,14 @@
 // The page OBS shows: the full view at /full and the small overlay at /overlay. It has no control token and
 // reads only the public event stream. Names come from strangers; React writes them as plain text.
 import { useEffect } from 'react';
-import { useLive } from '../../../../shared/ui/live';
-import { render } from '../../../../shared/ui/render';
-import { Stage } from './Stage';
-import type { ServerState } from './live';
+import { useLive } from '../../../../shared/ui/live.ts';
+import { render } from '../../../../shared/ui/render.tsx';
+import { Stage } from './Stage.tsx';
 
 const view = location.pathname === '/overlay' ? 'overlay' : 'full';
 
 function StagePage() {
-  const { state, now } = useLive<ServerState>();
+  const { state, now } = useLive();
   const otherGame = state !== null && state.game !== 'rps';
   useEffect(() => {
     // The Game setting picked the other game. The server answers this address with that game's page, so load it.
