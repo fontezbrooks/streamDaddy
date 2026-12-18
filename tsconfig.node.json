@@ -1,0 +1,27 @@
+{
+  // What runs in Node: the server, the games, the tests and vite.config.ts. The pages have tsconfig.json.
+  "compilerOptions": {
+    "target": "ES2024",
+    // The tests load page modules, and those name the browser's own things, such as document.
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "module": "NodeNext",
+    "types": ["node"],
+    "noEmit": true,
+    "skipLibCheck": true,
+
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "allowImportingTsExtensions": true,
+
+    // Until the last JavaScript is ported: a TypeScript test can load a JavaScript module, and the module is not checked.
+    "allowJs": true,
+    "checkJs": false
+  },
+  "include": ["shared/**/*.ts", "games/**/*.ts", "vite.config.ts"],
+  "exclude": ["**/node_modules", "**/dist", "shared/ui", "shared/home", "games/*/web"]
+}
