@@ -193,7 +193,7 @@ package.json                  start and test commands; the workspaces list
 shared/                       what both games use
   server.js                   HTTP server, live updates, control token, saved settings, start-up
   adapters/                   simulator, Twitch, YouTube
-  twitch-auth.js, rng.js
+  twitch-auth.ts, rng.ts
   dev/fake-twitch.js
 games/trapdoors/              game.js, its plain pages, its tests
 games/rock-paper-scissors/    rps.js, its tests, and web/ for its React pages

@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite';
 
-// One build for every React page, so they share the design library. The files go to dist/, and shared/pages.js
+// One build for every React page, so they share the design library. The files go to dist/, and shared/pages.ts
 // says which address shows which page: the home page, a dashboard for each game, and rock paper scissors' stage.html,
 // which is the full view and the overlay while that game is selected.
 export default defineConfig({

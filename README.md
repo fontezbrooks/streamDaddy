@@ -129,15 +129,16 @@ On 15 December 2026 a rock paper scissors match was played with the real Twitch 
 
 ## How it is built
 
-The server runs on Node with no packages. React, Vite and TypeScript are for the pages only.
+The server runs on Node with no packages. Node runs its TypeScript files as they are, with no build; that is why it has to be 22.18 or newer. React, Vite and the TypeScript package are only for the pages and the type check.
 
 ```
 shared/
-  start.js, prepare.js       `bun run start`: install and build what is out of date, then start
-  server.js, pages.js        HTTP server, live updates, control protection, saved settings; which address shows which page
-  adapters/, twitch-auth.js  simulator, Twitch, YouTube; Connect Twitch
-  youtube-link.js            finds the video id in a pasted link
-  rules.js, rng.js           what every game's rules use
+  start.js, prepare.ts       `bun run start`: install and build what is out of date, then start
+  server.js, pages.ts        HTTP server, live updates, control protection, saved settings; which address shows which page
+  adapters/, twitch-auth.ts  simulator, Twitch, YouTube; Connect Twitch
+  youtube-link.ts            finds the video id in a pasted link
+  rules.ts, rng.ts           what every game's rules use
+  types.ts, read.ts          the types the modules share; reading data from outside, which could be anything
   ui/                        the design library: tokens.css (the look), ui.css and the React components, the chats panel;
                              stream.js and requests.js, how every page talks to the server
   home/                      the home page
@@ -148,7 +149,7 @@ games/
 ```
 
 - **To change the look** edit `shared/ui/tokens.css`. The home page, both dashboards and the pages on stream take their colours from it.
-- **A new game** gets a folder in `games/` with its rules, tests and a React page in `web/` built from `shared/ui`. Name it in `shared/server.js`, `shared/pages.js`, `shared/prepare.js`, `shared/ui/games.ts` and `vite.config.ts`. There is no plugin system.
+- **A new game** gets a folder in `games/` with its rules, tests and a React page in `web/` built from `shared/ui`. Name it in `shared/server.js`, `shared/pages.ts`, `shared/prepare.ts`, `shared/ui/games.ts` and `vite.config.ts`. There is no plugin system.
 
 ### Safety
 
