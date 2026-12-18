@@ -191,7 +191,7 @@ The repo becomes a home for several games, starting with Trapdoors and rock pape
 ```
 package.json                  start and test commands; the workspaces list
 shared/                       what both games use
-  server.js                   HTTP server, live updates, control token, saved settings, start-up
+  server.ts                   HTTP server, live updates, control token, saved settings, start-up
   adapters/                   simulator, Twitch, YouTube
   twitch-auth.ts, rng.ts
   dev/fake-twitch.js

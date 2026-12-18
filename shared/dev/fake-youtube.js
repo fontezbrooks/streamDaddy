@@ -186,7 +186,7 @@ if (import.meta.main) {
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const { prepare } = await import('../prepare.ts');
-  const { createApp } = await import('../server.js');
+  const { createApp } = await import('../server.ts');
   const { createYouTubeAdapter, quotaDay } = await import('../adapters/youtube.ts');
   prepare();
   const fake = await startFakeYouTube({ pollingIntervalMillis: 5_000 });

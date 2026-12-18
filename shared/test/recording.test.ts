@@ -3,7 +3,7 @@
 // sim-vote is not used: its votes are random.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { createApp } from '../server.js';
+import { createApp } from '../server.ts';
 import { sameAsRecorded } from './recorded.ts';
 
 const TOKEN = 'test-token';

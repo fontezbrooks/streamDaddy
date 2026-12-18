@@ -14,7 +14,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { DEFAULT_TWITCH_CLIENT_ID } from '../server.js';
+import { DEFAULT_TWITCH_CLIENT_ID } from '../server.ts';
 import { userSettingsDir } from '../twitch-auth.ts';
 
 const AUTH_URL = 'https://id.twitch.tv/oauth2';

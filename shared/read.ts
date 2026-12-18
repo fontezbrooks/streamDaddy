@@ -3,6 +3,9 @@
 
 type Path = readonly (string | number)[];
 
+/** Whether it is an object, so that its values can be looked at. They can still be anything. A list is an object too. */
+export const isObject = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === 'object' && value !== null;
+
 /** The value at this path, or undefined when something on the way is not there. */
 export function at(value: unknown, ...path: Path): unknown {
   let found = value;
