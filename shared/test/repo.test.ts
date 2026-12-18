@@ -19,7 +19,6 @@ const STILL_JAVASCRIPT = [
   'shared/dev/fake-twitch.js',
   'shared/dev/fake-youtube.js',
   'shared/dev/hidden-votes.js',
-  'shared/start.js',
   'shared/test/adapters.test.js',
   'shared/test/hidden-votes.test.js',
   'shared/test/prepare.test.js',

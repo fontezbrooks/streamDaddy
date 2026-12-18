@@ -133,7 +133,7 @@ The server runs on Node with no packages. Node runs its TypeScript files as they
 
 ```
 shared/
-  start.js, prepare.ts       `bun run start`: install and build what is out of date, then start
+  start.ts, prepare.ts       `bun run start`: install and build what is out of date, then start
   server.ts, pages.ts        HTTP server, live updates, control protection, saved settings; which address shows which page
   adapters/, twitch-auth.ts  simulator, Twitch, YouTube; Connect Twitch
   youtube-link.ts            finds the video id in a pasted link
