@@ -16,7 +16,6 @@ const STILL_JAVASCRIPT = [
   'shared/test/adapters.test.js',
   'shared/test/hidden-votes.test.js',
   'shared/test/server.test.js',
-  'shared/test/twitch-auth.test.js',
 ];
 
 /** Longer than the limit before there was one. They are split when they become TypeScript. */
