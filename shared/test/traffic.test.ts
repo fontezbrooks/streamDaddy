@@ -1,29 +1,33 @@
 // How the pages talk to the server. A browser opens at most six connections to one address, for all its tabs together,
 // and a page's live stream holds one for as long as it is open. With six held, every other request waits for ever:
 // the page's buttons did nothing and Show the split asked again and again (15 December 2026).
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { openStream } from '../ui/stream.ts';
+import { at, expected } from '../read.ts';
+import { openStream, type StreamOptions } from '../ui/stream.ts';
 import { post, repeat } from '../ui/requests.ts';
 
 /** Stands in for the browser's EventSource. */
 class FakeSource {
-  static CLOSED = 2;
-  static all = [];
-  static get open() { return FakeSource.all.filter((source) => source.readyState !== FakeSource.CLOSED); }
+  static readonly CLOSED = 2;
+  static all: FakeSource[] = [];
+  static get open(): FakeSource[] { return FakeSource.all.filter((source) => source.readyState !== FakeSource.CLOSED); }
   readyState = 1;
-  constructor(url) { this.url = url; FakeSource.all.push(this); }
-  close() { this.readyState = FakeSource.CLOSED; }
+  onmessage: ((message: { readonly data: string }) => void) | undefined;
+  onerror: (() => void) | undefined;
+  readonly url: string;
+  constructor(url: string) { this.url = url; FakeSource.all.push(this); }
+  close(): void { this.readyState = FakeSource.CLOSED; }
 }
 /** Stands in for `document`: a tab that can be put behind another one. */
 class FakeTab extends EventTarget {
   hidden = false;
-  show(isShown) { this.hidden = !isShown; this.dispatchEvent(new Event('visibilitychange')); }
+  show(isShown: boolean): void { this.hidden = !isShown; this.dispatchEvent(new Event('visibilitychange')); }
 }
-const streamIn = (t, tab, options = {}) => {
+const streamIn = (t: TestContext, tab: FakeTab, options: Partial<StreamOptions> = {}): { got: unknown[]; close: () => void } => {
   FakeSource.all = [];
-  const got = [];
+  const got: unknown[] = [];
   const close = openStream({ onState: (state) => got.push(state), onLost: () => got.push('lost'), tab, Source: FakeSource, ...options });
   t.after(close);
   return { got, close };
@@ -38,7 +42,7 @@ test('a tab that is not looked at holds no connection, and gets the state again 
   tab.show(true);
   tab.show(true);
   assert.equal(FakeSource.open.length, 1, 'one connection, not two');
-  FakeSource.open[0].onmessage({ data: '{"phase":"vote"}' });
+  expected(FakeSource.open[0]?.onmessage, 'a page that listens')({ data: '{"phase":"vote"}' });
   assert.deepEqual(got, [{ phase: 'vote' }]);
 });
 
@@ -62,8 +66,8 @@ test('a stream the browser gave up on is opened again, but not in a hidden tab a
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const tab = new FakeTab();
   const { got, close } = streamIn(t, tab);
-  const fail = () => { const [source] = FakeSource.open; source.close(); source.onerror(); };
-  FakeSource.open[0].onerror();
+  const fail = (): void => { const source = expected(FakeSource.open[0], 'an open connection'); source.close(); expected(source.onerror, 'a page that listens')(); };
+  expected(FakeSource.open[0]?.onerror, 'a page that listens')();
   assert.deepEqual([got.length, FakeSource.all.length], [1, 1], 'the browser tries again by itself');
   fail();
   t.mock.timers.tick(2_000);
@@ -81,17 +85,17 @@ test('a stream the browser gave up on is opened again, but not in a hidden tab a
 });
 
 /** A server that answers with `answer`, or never when there is none. */
-const serverThat = async (t, answer) => {
+const serverThat = async (t: TestContext, answer?: { readonly status: number; readonly body: string }): Promise<string> => {
   const server = http.createServer((req, res) => { if (answer) res.writeHead(answer.status).end(answer.body); });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.close(); server.closeAllConnections(); });
-  return `http://127.0.0.1:${server.address().port}`;
+  return `http://127.0.0.1:${at(server.address(), 'port')}`;
 };
 
 test('a request that gets no answer is given up on, and the page is told why', { timeout: 5_000 }, async (t) => {
   const { data, error } = await post('open', {}, { base: await serverThat(t), limitMs: 50 });
   assert.equal(data, null);
-  assert.match(error, /^No answer from the server .*Close other streamDaddy windows/);
+  assert.match(expected(error, 'what went wrong'), /^No answer from the server .*Close other streamDaddy windows/);
 });
 
 test('what the server refuses is said in its own words, and so is a server that is gone or makes no sense', async (t) => {
@@ -100,15 +104,15 @@ test('what the server refuses is said in its own words, and so is a server that 
   const good = await serverThat(t, { status: 200, body: '{"success":true,"data":{"picked":true},"error":null}' });
   assert.deepEqual(await post('picked', {}, { base: good }), { data: { picked: true }, error: null });
   const broken = await serverThat(t, { status: 200, body: '<html>' });
-  assert.match((await post('start', {}, { base: broken })).error, /Could not reach the server/);
+  assert.match(expected((await post('start', {}, { base: broken })).error, 'what went wrong'), /Could not reach the server/);
 });
 
 test('a request that repeats waits for its answer before it asks again, and stops when told', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let asked = 0;
-  let answer = () => {};
-  const settle = () => new Promise((resolve) => { setImmediate(resolve); });
-  const stop = repeat(() => { asked += 1; return new Promise((resolve) => { answer = resolve; }); }, 1_000);
+  let answer = (): void => {};
+  const settle = (): Promise<void> => new Promise((resolve) => { setImmediate(resolve); });
+  const stop = repeat(() => { asked += 1; return new Promise<void>((resolve) => { answer = resolve; }); }, 1_000);
   t.mock.timers.tick(60_000);
   await settle();
   assert.equal(asked, 1, 'no second request while the first has no answer');
