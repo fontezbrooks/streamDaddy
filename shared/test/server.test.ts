@@ -1,29 +1,57 @@
-import { test, before, after } from 'node:test';
+import { test, before, after, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createApp, SETTINGS_FILE, OLD_TWITCH_TOKEN_FILE } from '../server.ts';
+import { createApp, SETTINGS_FILE, OLD_TWITCH_TOKEN_FILE, type AppOptions } from '../server.ts';
 import { startFakeTwitch } from '../dev/fake-twitch.ts';
 import { createTwitchAuth } from '../twitch-auth.ts';
 import { createTwitchAdapter } from '../adapters/twitch.ts';
-import { createYouTubeAdapter, LAST_WAIT_SECONDS } from '../adapters/youtube.ts';
+import { createYouTubeAdapter, LAST_WAIT_SECONDS, type YouTubeDeps } from '../adapters/youtube.ts';
 import { startFakeYouTube, typingInto } from '../dev/fake-youtube.ts';
+import { at, expected, isObject, textAt } from '../read.ts';
+import { publicState } from '../ui/stream.ts';
+import type { PublicState, StateOf } from '../messages.ts';
+import type { ChatAdapter, ChatState, ChatStatus, RealChat } from '../types.ts';
+import type { Result } from '../../games/rock-paper-scissors/types.ts';
 
-let app, base;
+type App = ReturnType<typeof createApp>;
+let app: App, base: string;
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const TOKEN = 'test-token';
 
+/** The selected game, in a test that knows which one it is. */
+const trapdoorsIn = ({ game }: App) => {
+  if ('pick' in game) throw new Error('Expected Trapdoors to be selected.');
+  return game;
+};
+const rpsIn = ({ game }: App) => {
+  if (!('pick' in game)) throw new Error('Expected rock paper scissors to be selected.');
+  return game;
+};
+const resultIn = (from: App): Result => expected(rpsIn(from).state.result, 'a result');
+/** The same for a message of /events. */
+const rpsOf = (state: PublicState): StateOf<'rps'> => {
+  if (state.game !== 'rps') throw new Error('Expected a message of rock paper scissors.');
+  return state;
+};
+/** The first message in what /events sent. */
+const stateIn = (text: string): PublicState => publicState(JSON.parse(expected(text.match(/^data: (.*)$/m)?.[1], 'a message')));
+/** A text that has to be there. */
+const said = (text: string | null | undefined): string => expected(text, 'a text');
+/** Why an action was refused. */
+const reasonOf = async (res: Response): Promise<string> => said(textAt(await res.json(), 'error'));
+
 /** Stands in for the built pages, so these tests need no build: each file says which page it is and has a place for the token. */
-const builtPages = () => {
+const builtPages = (): string => {
   const dir = mkdtempSync(join(tmpdir(), 'streamdaddy-pages-'));
   for (const [file, name] of [
     ['shared/home/index.html', 'home page'], ['games/trapdoors/web/index.html', 'Trapdoors dashboard'],
     ['games/trapdoors/web/full.html', 'Trapdoors full view'], ['games/trapdoors/web/overlay.html', 'Trapdoors overlay'],
     ['games/rock-paper-scissors/web/index.html', 'rock paper scissors dashboard'], ['games/rock-paper-scissors/web/stage.html', 'rock paper scissors stage'],
-  ]) {
+  ] as const) {
     mkdirSync(join(dir, file, '..'), { recursive: true });
     writeFileSync(join(dir, file), `<title>${name}</title><meta content="__CONTROL_TOKEN__">`);
   }
@@ -39,18 +67,19 @@ before(async () => {
 });
 after(() => app.close());
 
-const post = (path, { token = TOKEN, origin, body = {} } = {}) => fetch(base + path, {
+interface Post { readonly token?: string | null; readonly origin?: string; readonly body?: object }
+const post = (path: string, { token = TOKEN, origin, body = {} }: Post = {}): Promise<Response> => fetch(base + path, {
   method: 'POST',
   headers: { 'Content-Type': 'application/json', ...(token && { 'X-Control-Token': token }), ...(origin && { Origin: origin }) },
   body: JSON.stringify(body),
 });
 
-const rawGet = (path, headers) => new Promise((resolve, reject) => {
+const rawGet = (path: string, headers: Readonly<Record<string, string>>): Promise<number | undefined> => new Promise((resolve, reject) => {
   http.get({ host: '127.0.0.1', port: app.port, path, headers }, (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject);
 });
 
 test('the server listens on 127.0.0.1 only', () => {
-  assert.equal(app.server.address().address, '127.0.0.1');
+  assert.equal(at(app.server.address(), 'address'), '127.0.0.1');
 });
 
 test('control actions without the token are refused', async () => {
@@ -81,10 +110,10 @@ test('other sites get no permission to read responses', async () => {
 });
 
 test('no answer may be put in a frame, taken for another type or kept by the browser', async () => {
-  const requests = [['/'], ['/full'], ['/assets/index-Ab_1-2.js'], ['/events'], ['/nothing'], ['/api/nope', { method: 'POST' }]];
+  const requests: readonly (readonly [path: string, options?: RequestInit])[] = [['/'], ['/full'], ['/assets/index-Ab_1-2.js'], ['/events'], ['/nothing'], ['/api/nope', { method: 'POST' }]];
   for (const [path, options] of requests) {
     const { headers, body } = await fetch(base + path, options);
-    await body.cancel();
+    await body?.cancel();
     assert.equal(headers.get('content-security-policy'), "default-src 'self'; frame-ancestors 'none'", path);
     assert.equal(headers.get('x-content-type-options'), 'nosniff', path);
     assert.equal(headers.get('cache-control'), 'no-store', path);
@@ -92,7 +121,7 @@ test('no answer may be put in a frame, taken for another type or kept by the bro
 });
 
 test('only the home page and the dashboards carry the control token', async () => {
-  const page = async (path) => (await fetch(base + path)).text();
+  const page = async (path: string): Promise<string> => (await fetch(base + path)).text();
   for (const path of ['/', '/dashboard', '/trapdoors', '/rps']) assert.ok((await page(path)).includes(TOKEN), path);
   assert.ok(!(await page('/full')).includes(TOKEN));
   assert.ok(!(await page('/overlay')).includes(TOKEN));
@@ -102,7 +131,7 @@ test('a full round can be driven through the dashboard actions', async () => {
   assert.equal((await post('/api/open', { origin: base })).status, 200);
   assert.equal((await post('/api/sim-join', { body: { count: 4 } })).status, 200);
   assert.equal((await post('/api/sim-say', { body: { name: 'Zed', text: '!join' } })).status, 200);
-  assert.equal(app.game.state.players.length, 5);
+  assert.equal(trapdoorsIn(app).state.players.length, 5);
   assert.equal((await post('/api/start')).status, 200);
   assert.equal(app.game.state.phase, 'running');
   assert.equal((await post('/api/start')).status, 409);
@@ -113,11 +142,11 @@ test('a full round can be driven through the dashboard actions', async () => {
 
 test('the event stream sends the current state on connect', async () => {
   const res = await fetch(`${base}/events`);
-  assert.match(res.headers.get('content-type'), /text\/event-stream/);
-  const reader = res.body.getReader();
+  assert.match(said(res.headers.get('content-type')), /text\/event-stream/);
+  const reader = expected(res.body, 'a stream').getReader();
   const { value } = await reader.read();
   await reader.cancel();
-  const state = JSON.parse(new TextDecoder().decode(value).match(/^data: (.*)$/m)[1]);
+  const state = stateIn(new TextDecoder().decode(value));
   assert.equal(state.phase, app.game.state.phase);
   assert.ok(Array.isArray(state.chats) && state.chats.some((c) => c.platform === 'sim'));
   assert.ok(!JSON.stringify(state).includes(TOKEN));
@@ -135,7 +164,7 @@ test('files outside the public folder are not served', async () => {
 
 test('pages never build HTML from chat data', () => {
   const folders = ['games/trapdoors/web', 'games/rock-paper-scissors/web', 'shared/ui', 'shared/home'];
-  const files = folders.flatMap((folder) => readdirSync(join(REPO_ROOT, folder), { recursive: true }).map((file) => join(REPO_ROOT, folder, file)))
+  const files = folders.flatMap((folder) => readdirSync(join(REPO_ROOT, folder), { encoding: 'utf8', recursive: true }).map((file) => join(REPO_ROOT, folder, file)))
     .filter((file) => /\.(html|js|tsx?)$/.test(file) && !/node_modules|dist/.test(file));
   assert.ok(files.length > 10);
   for (const file of files) {
@@ -145,8 +174,8 @@ test('pages never build HTML from chat data', () => {
 
 // --- Connect Twitch, against the local fake (dev/fake-twitch.ts). Nothing here talks to the real Twitch. ---
 
-const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
-const until = async (check, what) => {
+const tick = (ms = 5): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const until = async (check: () => boolean | Promise<boolean>, what: string): Promise<void> => {
   for (let i = 0; i < 400; i++) { if (await check()) return; await tick(); }
   assert.fail(`timed out waiting for ${what}`);
 };
@@ -160,15 +189,15 @@ test('Connect Twitch from the dashboard: code, connected, chat, disconnect, and 
   await twitchApp.listen(0);
   t.after(() => { twitchApp.close(); fake.close(); });
   const url = `http://127.0.0.1:${twitchApp.port}`;
-  const send = (path, headers = { 'X-Control-Token': TOKEN }) => fetch(url + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: '{}' });
-  const snapshot = async () => {
-    const reader = (await fetch(`${url}/events`)).body.getReader();
+  const send = (path: string, headers: Readonly<Record<string, string>> = { 'X-Control-Token': TOKEN }): Promise<Response> => fetch(url + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: '{}' });
+  const snapshot = async (): Promise<string> => {
+    const reader = expected((await fetch(`${url}/events`)).body, 'a stream').getReader();
     const { value } = await reader.read();
     await reader.cancel();
     return new TextDecoder().decode(value);
   };
-  const twitchChat = () => JSON.parse((snapshotText.match(/^data: (.*)$/m))[1]).chats.find((c) => c.platform === 'twitch');
-  let snapshotText;
+  const twitchChat = (): ChatState => expected(stateIn(snapshotText).chats.find((c) => c.platform === 'twitch'), 'the chat of Twitch');
+  let snapshotText: string;
 
   // Connect and disconnect are control actions: token and same-site origin required.
   assert.equal((await send('/api/twitch-connect', {})).status, 403);
@@ -176,13 +205,16 @@ test('Connect Twitch from the dashboard: code, connected, chat, disconnect, and 
   assert.equal((await send('/api/twitch-connect', { 'X-Control-Token': TOKEN, Origin: 'https://evil.example' })).status, 403);
   assert.equal(fake.requests.length, 0);
 
-  const started = await (await send('/api/twitch-connect')).json();
-  assert.equal(started.success, true);
-  assert.match(started.data.userCode, /^FAKE/);
-  assert.deepEqual(Object.keys(started.data).sort(), ['expiresAt', 'userCode', 'verificationUri']);
+  const started: unknown = await (await send('/api/twitch-connect')).json();
+  assert.equal(at(started, 'success'), true);
+  const data = at(started, 'data');
+  if (!isObject(data)) throw new Error('Expected a code to sign in with.');
+  const userCode = said(textAt(data, 'userCode'));
+  assert.match(userCode, /^FAKE/);
+  assert.deepEqual(Object.keys(data).sort(), ['expiresAt', 'userCode', 'verificationUri']);
   snapshotText = await snapshot();
-  assert.equal(JSON.parse(snapshotText.match(/^data: (.*)$/m)[1]).twitch.status, 'pending');
-  assert.ok(!snapshotText.includes(started.data.userCode), 'the code is not sent to the views');
+  assert.equal(stateIn(snapshotText).twitch?.status, 'pending');
+  assert.ok(!snapshotText.includes(userCode), 'the code is not sent to the views');
 
   fake.approve();
   await until(() => auth.state.login === 'fakestreamer', 'connected with a name');
@@ -195,10 +227,11 @@ test('Connect Twitch from the dashboard: code, connected, chat, disconnect, and 
   // Chat from the streamer's own channel reaches the game.
   await send('/api/open');
   fake.chat('!join', 'RealViewer');
-  assert.deepEqual(twitchApp.game.state.players.map((p) => p.name), ['RealViewer']);
+  assert.deepEqual(trapdoorsIn(twitchApp).state.players.map((p) => p.name), ['RealViewer']);
 
   // No token in the state, the pages, the API answers or the server's error output.
-  const { accessToken, refreshToken } = JSON.parse(readFileSync(tokenFile, 'utf8'));
+  const tokens: unknown = JSON.parse(readFileSync(tokenFile, 'utf8'));
+  const [accessToken, refreshToken] = [said(textAt(tokens, 'accessToken')), said(textAt(tokens, 'refreshToken'))];
   const outputs = [snapshotText, JSON.stringify(started), JSON.stringify(await (await send('/api/twitch-connect')).json())];
   for (const path of ['/dashboard', '/full', '/overlay']) outputs.push(await (await fetch(url + path)).text());
   for (const output of outputs) {
@@ -207,7 +240,7 @@ test('Connect Twitch from the dashboard: code, connected, chat, disconnect, and 
 
   assert.equal((await send('/api/twitch-disconnect')).status, 200);
   snapshotText = await snapshot();
-  assert.equal(JSON.parse(snapshotText.match(/^data: (.*)$/m)[1]).twitch.status, 'idle');
+  assert.equal(stateIn(snapshotText).twitch?.status, 'idle');
   assert.equal(twitchChat().status, 'off');
   assert.ok(fake.sockets.every((socket) => socket.closed));
 });
@@ -215,24 +248,24 @@ test('Connect Twitch from the dashboard: code, connected, chat, disconnect, and 
 test('with no Twitch set up the connect action explains and the game still works', async () => {
   const res = await post('/api/twitch-connect');
   assert.equal(res.status, 409);
-  assert.match((await res.json()).error, /TWITCH_CLIENT_ID/);
+  assert.match(await reasonOf(res), /TWITCH_CLIENT_ID/);
 });
 
 // --- timed rounds and settings ---
 
-const tempFile = (name) => join(mkdtempSync(join(tmpdir(), 'streamdaddy-')), name);
-const appWith = async (t, options) => {
+const tempFile = (name: string): string => join(mkdtempSync(join(tmpdir(), 'streamdaddy-')), name);
+const appWith = async (t: TestContext, options?: AppOptions) => {
   const made = createApp({ token: TOKEN, seed: 3, ...options });
   await made.listen(0);
   t.after(() => made.close());
-  const send = (path, body = {}) => fetch(`http://127.0.0.1:${made.port}/api/${path}`, {
+  const send = (path: string, body: object = {}): Promise<Response> => fetch(`http://127.0.0.1:${made.port}/api/${path}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Control-Token': TOKEN }, body: JSON.stringify(body),
   });
-  const state = async () => {
-    const reader = (await fetch(`http://127.0.0.1:${made.port}/events`)).body.getReader();
+  const state = async (): Promise<PublicState> => {
+    const reader = expected((await fetch(`http://127.0.0.1:${made.port}/events`)).body, 'a stream').getReader();
     const { value } = await reader.read();
     await reader.cancel();
-    return JSON.parse(new TextDecoder().decode(value).match(/^data: (.*)$/m)[1]);
+    return stateIn(new TextDecoder().decode(value));
   };
   return { app: made, send, state };
 };
@@ -243,7 +276,7 @@ test('the server clock runs the countdown, the round and the auto reopen', async
   await send('open');
   await send('sim-join', { count: 2 });
   const joining = await state();
-  assert.equal(joining.joinEndsAt, 1_060_000);
+  assert.equal(at(joining, 'joinEndsAt'), 1_060_000);
   assert.equal(joining.now, 1_000_000, 'pages get the server time, so they need not trust their own clock');
   t.mock.timers.tick(60_000);
   assert.equal(timed.game.state.phase, 'running');
@@ -259,8 +292,8 @@ test('the server clock runs the countdown, the round and the auto reopen', async
 
 test('nobody joins: after 5 countdowns the server closes joining, stops chat reading, turns auto off and says why', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
-  const listening = [];
-  const youtube = { platform: 'youtube', start: (_onMessage, report) => report({ status: 'connected' }), stop() {}, setListening: (on) => listening.push(on) };
+  const listening: boolean[] = [];
+  const youtube: ChatAdapter = { platform: 'youtube', start: (_onMessage, report) => report({ status: 'connected' }), stop() {}, setListening: (on) => { listening.push(on); } };
   const { app: timed, send, state } = await appWith(t, { adapters: [youtube], settings: { auto: true } });
   await send('open');
   await send('sim-join', { count: 1 });
@@ -272,7 +305,7 @@ test('nobody joins: after 5 countdowns the server closes joining, stops chat rea
   const closed = await state();
   assert.equal(closed.phase, 'idle');
   assert.equal(closed.settings.auto, false);
-  assert.match(closed.notice, /^Joining closed and auto rounds are off, because 5 countdowns in a row ended with fewer than 2 players\.$/);
+  assert.match(said(closed.notice), /^Joining closed and auto rounds are off, because 5 countdowns in a row ended with fewer than 2 players\.$/);
   assert.equal(closed.youtubeWarning, null);
   assert.deepEqual(listening, [true, false], 'chat reading stopped, as End round does');
   assert.equal((await send('open')).status, 200, 'Open round works straight away');
@@ -283,12 +316,12 @@ test('nobody joins: after 5 countdowns the server closes joining, stops chat rea
 test('settings: bad ones are refused with a reason, good ones are kept across a restart', async (t) => {
   const settingsFile = tempFile('settings.json');
   const first = await appWith(t, { settingsFile, settings: { maxPlayers: 20 } });
-  assert.equal(first.app.game.state.settings.maxPlayers, 20, 'MAX_PLAYERS is the starting value');
+  assert.equal(trapdoorsIn(first.app).state.settings.maxPlayers, 20, 'MAX_PLAYERS is the starting value');
 
   for (const body of [{ joinSeconds: 2 }, { roundSeconds: 'long' }, { maxPlayers: 1 }, { auto: 1 }, { colour: 'red' }]) {
     const res = await first.send('settings', body);
     assert.equal(res.status, 409, JSON.stringify(body));
-    assert.ok((await res.json()).error.length > 10);
+    assert.ok((await reasonOf(res)).length > 10);
   }
   assert.deepEqual(first.app.game.state.settings, { joinSeconds: 60, roundSeconds: 300, maxPlayers: 20, auto: false });
 
@@ -317,17 +350,17 @@ test('settings are a control action and never need a file to work', async (t) =>
 });
 
 test('YouTube with auto rounds: the dashboard is warned when the free quota would not last a stream', async (t) => {
-  const youtube = { platform: 'youtube', start: (_onMessage, report) => report({ status: 'connected' }), stop() {}, setListening() {} };
+  const youtube: ChatAdapter = { platform: 'youtube', start: (_onMessage, report) => report({ status: 'connected' }), stop() {}, setListening() {} };
   const { send, state } = await appWith(t, { adapters: [youtube] });
   assert.equal((await state()).youtubeWarning, null, 'auto is off');
   await send('settings', { auto: true });
   assert.equal((await state()).youtubeWarning, null, 'at the default times the quota lasts 12 hours of small rounds');
   youtube.quota = () => ({ used: 0, readMs: 5_000, oldReads: 'YouTube would not push chat.' });
   await send('settings', { joinSeconds: 60 });
-  assert.match((await state()).youtubeWarning, /about 6 hours/, 'half that when YouTube does not push');
+  assert.match(said((await state()).youtubeWarning), /about 6 hours/, 'half that when YouTube does not push');
   delete youtube.quota;
   await send('settings', { joinSeconds: 300 });
-  const warning = (await state()).youtubeWarning;
+  const warning = said((await state()).youtubeWarning);
   assert.match(warning, /about 7 hours/);
   assert.doesNotMatch(warning, /nobody joins/, 'joining now closes by itself, so that case no longer drains the quota');
   await send('settings', { roundSeconds: 3600, joinSeconds: 5 });
@@ -356,7 +389,7 @@ test('Trapdoors is the game until the Game setting says otherwise, and the strea
   assert.equal(made.game.state.phase, 'joining');
   const res = await send('settings', { game: 'trapdoors' });
   assert.equal(res.status, 409);
-  assert.match((await res.json()).error, /End the match/);
+  assert.match(await reasonOf(res), /End the match/);
   await send('end');
   assert.equal((await send('settings', { game: 'trapdoors' })).status, 200);
   assert.deepEqual((await state()).settings, { joinSeconds: 60, roundSeconds: 300, maxPlayers: 50, auto: false });
@@ -371,16 +404,16 @@ test('a whole rock paper scissors match runs through the dashboard actions with 
   assert.equal((await send('sim-join', { count: 2, side: 'kick' })).status, 409);
   assert.equal((await send('start')).status, 409, 'nobody on the other side yet');
   await send('sim-join', { count: 2, side: 'youtube' });
-  assert.deepEqual((await state()).joined, { twitch: 3, youtube: 2 });
+  assert.deepEqual(rpsOf(await state()).joined, { twitch: 3, youtube: 2 });
   assert.equal((await send('start')).status, 200);
   assert.equal((await send('sim-vote')).status, 200);
   await send('sim-say', { name: 'Zed', side: 'youtube', text: '!rock' });
-  assert.deepEqual((await state()).voters, { twitch: 3, youtube: 3 });
+  assert.deepEqual(rpsOf(await state()).voters, { twitch: 3, youtube: 3 });
   t.mock.timers.tick(20_000);
   t.mock.timers.tick(8_000);
   const reveal = await state();
   assert.equal(reveal.phase, 'reveal');
-  assert.equal(Object.values(reveal.result.split.twitch).reduce((sum, count) => sum + count), 3);
+  assert.equal(Object.values(expected(rpsOf(reveal).result?.split.twitch, 'a split')).reduce((sum, count) => sum + count), 3);
   // A draw is replayed; keep the fake votes coming until the match is over.
   for (let i = 0; i < 12 && made.game.state.phase !== 'finished'; i++) {
     if (made.game.state.phase === 'vote') await send('sim-vote');
@@ -392,22 +425,26 @@ test('a whole rock paper scissors match runs through the dashboard actions with 
 // --- rock paper scissors: one chat against the streamer ---
 
 /** A chat adapter that says what it is told to: `report` sets its status, `say` is a chat message. */
-const stubChat = (platform, status = 'connected') => {
-  const chat = { platform, report: () => {}, say: () => {}, stop() {}, setListening() {} };
+interface StubChat extends ChatAdapter {
+  report(status: ChatStatus): void;
+  say(userId: string, text: string, extra?: { readonly sentAt: number }): void;
+}
+const stubChat = (platform: RealChat, status: ChatStatus['status'] = 'connected'): StubChat => {
+  const chat: StubChat = { platform, report: () => {}, say: () => {}, start() {}, stop() {}, setListening() {} };
   chat.start = (onMessage, report) => {
     chat.report = report;
-    chat.say = (userId, text, extra = {}) => onMessage({ platform, userId, displayName: userId, text, ...extra });
+    chat.say = (userId, text, extra) => onMessage({ platform, userId, displayName: userId, text, ...extra });
     report({ status });
   };
   return chat;
 };
 
 test('Open match makes it the one connected chat against the streamer, and the two chats with both or none', async (t) => {
-  const sidesWith = async (adapters, versus) => {
+  const sidesWith = async (adapters: readonly ChatAdapter[], versus?: string): Promise<StateOf<'rps'>['sides']> => {
     const { send, state } = await appWith(t, { adapters });
     await send('settings', { game: 'rps' });
-    assert.equal((await send('open', versus && { versus })).status, 200);
-    return (await state()).sides;
+    assert.equal((await send('open', versus ? { versus } : undefined)).status, 200);
+    return rpsOf(await state()).sides;
   };
   assert.deepEqual(await sidesWith([stubChat('twitch')]), ['twitch', 'streamer']);
   assert.deepEqual(await sidesWith([stubChat('youtube')]), ['streamer', 'youtube']);
@@ -437,26 +474,26 @@ test('the kind of match is fixed when it opens: a chat that connects or drops la
   youtube.report({ status: 'connected' });
   twitch.say('tess', '!join');
   youtube.say('yuri', '!join');
-  assert.deepEqual((await state()).joined, { twitch: 1, streamer: 0 }, 'YouTube chat connected too late for this match');
+  assert.deepEqual(rpsOf(await state()).joined, { twitch: 1, streamer: 0 }, 'YouTube chat connected too late for this match');
   t.mock.timers.tick(30_000);
   assert.equal(made.game.state.phase, 'vote');
   twitch.say('tess', '!scissors');
   twitch.report({ status: 'error', detail: 'gone' });
   assert.equal((await send('pick', { hand: 'rock' })).status, 200);
   t.mock.timers.tick(28_000);
-  const reveal = await state();
+  const reveal = rpsOf(await state());
   assert.deepEqual(reveal.sides, ['twitch', 'streamer']);
-  assert.equal(reveal.result.outcome, 'streamer', 'the chat dropped, and its vote so far stands');
+  assert.equal(reveal.result?.outcome, 'streamer', 'the chat dropped, and its vote so far stands');
   t.mock.timers.tick(8_000);
   // The next match is decided afresh: now only YouTube is connected.
   await send('open');
-  assert.deepEqual((await state()).sides, ['streamer', 'youtube']);
+  assert.deepEqual(rpsOf(await state()).sides, ['streamer', 'youtube']);
 });
 
 test('a whole match against the streamer runs through the dashboard actions: a pick, then the house', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
   const { app: made, send, state } = await appWith(t);
-  const picked = async () => (await (await send('picked')).json()).data;
+  const picked = async (): Promise<unknown> => at(await (await send('picked')).json(), 'data');
   await send('settings', { game: 'rps' });
   assert.equal((await send('pick', { hand: 'rock' })).status, 409, 'no match');
   await send('open', { versus: 'streamer' });
@@ -473,12 +510,12 @@ test('a whole match against the streamer runs through the dashboard actions: a p
   assert.deepEqual(await answer.json(), { success: true, data: null, error: null }, 'the answer does not say which hand');
   assert.deepEqual(await picked(), { picked: true });
   assert.equal((await send('pick', { hand: 'spock' })).status, 409);
-  const voting = await state();
+  const voting = rpsOf(await state());
   assert.deepEqual(voting.voters, { twitch: 1, streamer: 0 }, 'the pick is not counted where viewers can see it');
   t.mock.timers.tick(28_000);
-  const reveal = await state();
-  assert.deepEqual(reveal.result.hands, { twitch: 'scissors', streamer: 'rock' });
-  assert.equal(reveal.result.house, false);
+  const reveal = expected(rpsOf(await state()).result, 'a result');
+  assert.deepEqual(reveal.hands, { twitch: 'scissors', streamer: 'rock' });
+  assert.equal(reveal.house, false);
   t.mock.timers.tick(8_000);
   assert.equal((await state()).winner, 'streamer');
 
@@ -489,15 +526,15 @@ test('a whole match against the streamer runs through the dashboard actions: a p
   await send('sim-say', { name: 'Zed', side: 'twitch', text: '!scissors' });
   assert.deepEqual(await picked(), { picked: false }, 'a new round starts with no pick');
   t.mock.timers.tick(28_000);
-  const house = (await state()).result;
+  const house = expected(rpsOf(await state()).result, 'a result');
   assert.equal(house.house, true);
-  assert.match(house.hands.streamer, /^(rock|paper|scissors)$/);
+  assert.match(said(house.hands.streamer), /^(rock|paper|scissors)$/);
   assert.equal(made.game.state.phase, 'reveal');
 });
 
 test('the pick and "picked" are control actions of rock paper scissors against the streamer only', async (t) => {
   const { send } = await appWith(t);
-  for (const [path, body] of [['pick', { hand: 'rock' }], ['picked', {}]]) {
+  for (const [path, body] of [['pick', { hand: 'rock' }], ['picked', {}]] as const) {
     assert.equal((await send(path, body)).status, 409, `${path} while Trapdoors is selected`);
     const noToken = await fetch(`${base}/api/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     assert.equal(noToken.status, 403, `${path} without the token`);
@@ -509,25 +546,25 @@ test('the pick and "picked" are control actions of rock paper scissors against t
   await send('start');
   const refused = await send('pick', { hand: 'rock' });
   assert.equal(refused.status, 409);
-  assert.match((await refused.json()).error, /two chats/);
-  assert.deepEqual((await (await send('picked')).json()).data, { picked: false });
+  assert.match(await reasonOf(refused), /two chats/);
+  assert.deepEqual(at(await (await send('picked')).json(), 'data'), { picked: false });
 });
 
 // --- rock paper scissors: real YouTube chat ---
 
 const SECOND = 1000;
-const rpsWith = async (t, options) => {
+const rpsWith = async (t: TestContext, options: AppOptions) => {
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
   const made = await appWith(t, options);
   await made.send('settings', { game: 'rps' });
   return made;
 };
 /** A stub chat that also records when it is told to listen. */
-const listeningChat = (platform, status) => {
+const listeningChat = (platform: RealChat, status?: ChatStatus['status']): StubChat & { readonly listening: readonly boolean[] } => {
   const chat = stubChat(platform, status);
-  chat.listening = [];
-  chat.setListening = (on) => chat.listening.push(on);
-  return chat;
+  const listening: boolean[] = [];
+  chat.setListening = (on) => { listening.push(on); };
+  return Object.assign(chat, { listening });
 };
 
 test('YouTube chat is read while joining, the vote and the lock are on, and not during the reveal', async (t) => {
@@ -561,7 +598,7 @@ test('YouTube chat is not read in a match it is not in: every read costs quota',
   const youtube = listeningChat('youtube', 'error');
   const { app: made, send, state } = await rpsWith(t, { adapters: [twitch, youtube] });
   await send('open');
-  assert.deepEqual((await state()).sides, ['twitch', 'streamer']);
+  assert.deepEqual(rpsOf(await state()).sides, ['twitch', 'streamer']);
   twitch.say('tess', '!join');
   t.mock.timers.tick(30 * SECOND);
   assert.equal(made.game.state.phase, 'vote');
@@ -571,8 +608,8 @@ test('YouTube chat is not read in a match it is not in: every read costs quota',
 test('after the lock the server waits for what YouTube chat hands over late, and counts votes by when they were sent', async (t) => {
   const twitch = stubChat('twitch');
   const youtube = stubChat('youtube');
-  let lastRead;
-  const asked = [];
+  let lastRead = (): void => {};
+  const asked: number[] = [];
   youtube.flush = () => new Promise((resolve) => { asked.push(Date.now()); lastRead = resolve; });
   const { app: made, send } = await rpsWith(t, { adapters: [twitch, youtube] });
   await send('open');
@@ -587,14 +624,14 @@ test('after the lock the server waits for what YouTube chat hands over late, and
   t.mock.timers.tick(2 * SECOND);
   assert.deepEqual(asked, [lockEnded], 'and not asked for again while it waits');
   // The read brings one vote typed in time and one typed too late. A Twitch vote that arrives now is too late too.
-  youtube.sayAt = (userId, text, sentAt) => youtube.say(userId, text, { sentAt });
-  youtube.sayAt('yuri', '!paper', lockEnded - 1);
-  youtube.sayAt('yana', '!scissors', lockEnded + 1);
+  const sayAt = (userId: string, text: string, sentAt: number): void => youtube.say(userId, text, { sentAt });
+  sayAt('yuri', '!paper', lockEnded - 1);
+  sayAt('yana', '!scissors', lockEnded + 1);
   twitch.say('tom', '!scissors');
-  assert.deepEqual(made.game.state.voters, { twitch: 1, youtube: 1 });
+  assert.deepEqual(rpsIn(made).state.voters, { twitch: 1, youtube: 1 });
   lastRead();
   await until(() => made.game.state.phase === 'reveal', 'the reveal');
-  assert.deepEqual(made.game.state.result.hands, { twitch: 'rock', youtube: 'paper' });
+  assert.deepEqual(resultIn(made).hands, { twitch: 'rock', youtube: 'paper' });
 });
 
 test('a last read that never comes back does not hold the match up for ever', async (t) => {
@@ -608,7 +645,7 @@ test('a last read that never comes back does not hold the match up for ever', as
   t.mock.timers.tick(28 * SECOND);
   assert.equal(made.game.state.phase, 'lock');
   await until(() => made.game.state.phase === 'reveal', 'the reveal');
-  assert.equal(made.game.state.result.hands.youtube, 'rock');
+  assert.equal(resultIn(made).hands.youtube, 'rock');
 });
 
 test('the disconnect rule: a chat that drops with no votes in gets the round replayed once, then the match ends', async (t) => {
@@ -623,17 +660,17 @@ test('the disconnect rule: a chat that drops with no votes in gets the round rep
   twitch.say('tess', '!rock');
   youtube.report({ status: 'error', detail: 'Could not reach YouTube. Trying again.' });
   t.mock.timers.tick(28 * SECOND);
-  const replay = await state();
+  const replay = rpsOf(await state());
   assert.equal(replay.phase, 'vote');
   assert.equal(replay.result, null, 'Twitch chat\'s hand is not shown');
-  assert.match(replay.notice, /^YouTube chat is disconnected and had no votes in\. The round is played again\.$/);
+  assert.match(said(replay.notice), /^YouTube chat is disconnected and had no votes in\. The round is played again\.$/);
   twitch.say('tess', '!rock');
   t.mock.timers.tick(28 * SECOND);
   const ended = await state();
   assert.equal(ended.phase, 'idle');
   assert.equal(ended.winner, null);
   assert.equal(ended.settings.auto, false);
-  assert.match(ended.notice, /no winner, because YouTube chat is still disconnected/);
+  assert.match(said(ended.notice), /no winner, because YouTube chat is still disconnected/);
 });
 
 test('the disconnect rule: votes already in stand, and a chat that comes back plays on', async (t) => {
@@ -648,18 +685,18 @@ test('the disconnect rule: votes already in stand, and a chat that comes back pl
   youtube.say('yuri', '!rock');
   youtube.report({ status: 'error', detail: 'gone' });
   t.mock.timers.tick(28 * SECOND);
-  assert.equal(made.game.state.result.outcome, 'draw', 'the vote from before the drop counted');
+  assert.equal(resultIn(made).outcome, 'draw', 'the vote from before the drop counted');
   // The draw's replay: YouTube chat is still down and has no votes, so that round is replayed. Then it comes back.
   t.mock.timers.tick(8 * SECOND);
   twitch.say('tess', '!rock');
   t.mock.timers.tick(18 * SECOND);
   assert.equal(made.game.state.phase, 'vote');
-  assert.match(made.game.state.notice, /played again/);
+  assert.match(said(made.game.state.notice), /played again/);
   youtube.report({ status: 'connected' });
   twitch.say('tess', '!rock');
   youtube.say('yuri', '!paper');
   t.mock.timers.tick(28 * SECOND);
-  assert.equal(made.game.state.result.outcome, 'youtube');
+  assert.equal(resultIn(made).outcome, 'youtube');
   assert.equal(made.game.state.notice, null);
 });
 
@@ -673,7 +710,7 @@ test('the disconnect rule is for a chat that was connected in this match, not fo
   t.mock.timers.tick(30 * SECOND);
   await send('sim-say', { name: 'Tess', side: 'twitch', text: '!rock' });
   t.mock.timers.tick(28 * SECOND);
-  assert.equal(made.game.state.result.outcome, 'twitch', 'the usual rule: nobody voted on one side');
+  assert.equal(resultIn(made).outcome, 'twitch', 'the usual rule: nobody voted on one side');
 });
 
 const KEY = 'SECRET-YOUTUBE-KEY';
@@ -681,16 +718,17 @@ const KEY = 'SECRET-YOUTUBE-KEY';
  * The real YouTube adapter connected to the local stand-in for YouTube's API. Its waits are over at once; how long it
  * waits after the lock goes by the test's clock. `type()` comes back when the message has reached the game.
  */
-const withFakeYouTube = async (t, deps = {}) => {
+const withFakeYouTube = async (t: TestContext, deps: YouTubeDeps = {}) => {
   const fake = await startFakeYouTube();
   t.after(() => fake.close());
-  const sleep = () => new Promise((resolve) => setTimeout(resolve, 1));
+  const sleep = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 1));
   const adapter = createYouTubeAdapter({ apiKey: KEY, videoId: 'VID' }, { apiUrl: fake.apiUrl, sleep, ...deps });
   return { fake, adapter, type: typingInto(fake, adapter) };
 };
-const youtubeIn = async (state) => (await state()).chats.find((chat) => chat.platform === 'youtube');
-const youtubeIs = (state, status) => until(async () => (await youtubeIn(state)).status === status, `YouTube chat to be ${status}`);
-const pause = () => new Promise((resolve) => setTimeout(resolve, 40));
+type ReadState = () => Promise<PublicState>;
+const youtubeIn = async (state: ReadState): Promise<ChatState> => expected((await state()).chats.find((chat) => chat.platform === 'youtube'), 'the chat of YouTube');
+const youtubeIs = (state: ReadState, status: ChatStatus['status']): Promise<void> => until(async () => (await youtubeIn(state)).status === status, `YouTube chat to be ${status}`);
+const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 40));
 
 test('a whole match of real YouTube chat against the streamer: join, votes, votes delivered after the lock, and the reveal', async (t) => {
   const { fake, adapter, type } = await withFakeYouTube(t);
@@ -699,13 +737,13 @@ test('a whole match of real YouTube chat against the streamer: join, votes, vote
   await pause();
   assert.equal(fake.reads.length, 0, 'an idle game holds no connection open');
   await send('open');
-  assert.deepEqual((await state()).sides, ['streamer', 'youtube']);
+  assert.deepEqual(rpsOf(await state()).sides, ['streamer', 'youtube']);
   await type('Yuri', '!join');
-  assert.deepEqual((await state()).joined, { streamer: 0, youtube: 1 });
+  assert.deepEqual(rpsOf(await state()).joined, { streamer: 0, youtube: 1 });
   t.mock.timers.tick(30 * SECOND);
   await type('Yuri', '!rock');
   await type('Yana', '!rock');
-  assert.deepEqual((await state()).voters, { streamer: 0, youtube: 2 }, 'a first vote also joins');
+  assert.deepEqual(rpsOf(await state()).voters, { streamer: 0, youtube: 2 }, 'a first vote also joins');
   // YouTube closes the connection every 10 seconds or so. What is typed in between is in the next one.
   fake.hangUp();
   await type('Yves', '!paper');
@@ -721,7 +759,7 @@ test('a whole match of real YouTube chat against the streamer: join, votes, vote
   assert.equal(made.game.state.phase, 'lock', 'not a moment too early');
   t.mock.timers.tick(1);
   await until(() => made.game.state.phase === 'reveal', 'the reveal');
-  const { result } = await state();
+  const result = expected(rpsOf(await state()).result, 'a result');
   assert.deepEqual(result.split, { youtube: { rock: 0, paper: 3, scissors: 0 } });
   assert.deepEqual(result.hands, { streamer: 'rock', youtube: 'paper' });
   assert.equal(result.outcome, 'youtube');
@@ -742,14 +780,14 @@ test('real YouTube chat drops for good in the middle of a vote: the round is rep
   twitch.say('tess', '!rock');
   fake.mode = 'ended';
   await youtubeIs(state, 'error');
-  assert.match((await youtubeIn(state)).detail, /stream has ended/);
+  assert.match(said((await youtubeIn(state)).detail), /stream has ended/);
   const reads = fake.reads.length;
   t.mock.timers.tick(28 * SECOND);
   assert.equal(made.game.state.phase, 'vote', 'no waiting for late votes from a chat that is down');
-  assert.match(made.game.state.notice, /YouTube chat is disconnected/);
+  assert.match(said(made.game.state.notice), /YouTube chat is disconnected/);
   t.mock.timers.tick(28 * SECOND);
   assert.equal(made.game.state.phase, 'idle');
-  assert.match(made.game.state.notice, /YouTube chat is still disconnected/);
+  assert.match(said(made.game.state.notice), /YouTube chat is still disconnected/);
   assert.equal(fake.reads.length, reads, 'a stream that has ended is not asked again: every request costs quota');
 });
 
@@ -766,7 +804,7 @@ test('the network is cut during a vote and comes back: the round is replayed onc
   fake.mode = 'network';
   await youtubeIs(state, 'error');
   t.mock.timers.tick(28 * SECOND);
-  assert.match(made.game.state.notice, /YouTube chat is disconnected.*played again/);
+  assert.match(said(made.game.state.notice), /YouTube chat is disconnected.*played again/);
   fake.mode = 'ok';
   await youtubeIs(state, 'connected');
   twitch.say('tess', '!rock');
@@ -774,17 +812,17 @@ test('the network is cut during a vote and comes back: the round is replayed onc
   t.mock.timers.tick(28 * SECOND);
   t.mock.timers.tick(LAST_WAIT_SECONDS * SECOND);
   await until(() => made.game.state.phase === 'reveal', 'the reveal');
-  assert.equal(made.game.state.result.outcome, 'youtube');
+  assert.equal(resultIn(made).outcome, 'youtube');
 });
 
 /** The app with YouTube chat connected and this many units already counted today. Finding the chat costs 1 more. */
-async function appWithUnitsUsed(t, used) {
+async function appWithUnitsUsed(t: TestContext, used: number) {
   const quotaFile = tempFile('quota.json');
   const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(Date.now());
   writeFileSync(quotaFile, JSON.stringify({ day, used }));
   const { adapter } = await withFakeYouTube(t, { quotaFile });
   const made = await appWith(t, { adapters: [adapter] });
-  await until(async () => (await made.state()).chats.find((chat) => chat.platform === 'youtube').status === 'connected', 'YouTube chat to connect');
+  await until(async () => (await made.state()).chats.find((chat) => chat.platform === 'youtube')?.status === 'connected', 'YouTube chat to connect');
   return made;
 }
 
@@ -795,9 +833,9 @@ test('Trapdoors says what its own join countdown costs of the YouTube allowance,
   assert.equal(early.youtubeNote, 'YouTube chat: this app has used about 1 of YouTube\'s 10,000 free units today. A round uses about 30, or 150 when the countdown runs 5 times because too few players join. That is enough for about 333 more rounds today.');
   assert.equal(early.youtubeWarning, null);
   await fresh.send('settings', { joinSeconds: 120, roundSeconds: 3600 });
-  assert.match((await fresh.state()).youtubeNote, /A round uses about 60, or 300 when .* about 166 more rounds today\.$/, 'it follows the countdown, not the round length');
+  assert.match(said((await fresh.state()).youtubeNote), /A round uses about 60, or 300 when .* about 166 more rounds today\.$/, 'it follows the countdown, not the round length');
   await fresh.send('settings', { game: 'rps' });
-  assert.match((await fresh.state()).youtubeNote, /A match of one round uses about 35, or 125 /, 'and a match keeps its own figures');
+  assert.match(said((await fresh.state()).youtubeNote), /A match of one round uses about 35, or 125 /, 'and a match keeps its own figures');
 
   const enough = await appWithUnitsUsed(t, 9_849);
   assert.equal((await enough.state()).youtubeWarning, null, 'exactly enough for the longest wait for players');
@@ -806,9 +844,9 @@ test('Trapdoors says what its own join countdown costs of the YouTube allowance,
   await late.send('settings', { auto: true, joinSeconds: 300 });
   const warned = await late.state();
   assert.equal(warned.youtubeWarning, 'YouTube\'s free daily allowance is nearly used up: about 49 units are left by this app\'s count, and a round can use 750. If it runs out during a round, YouTube chat drops out. It resets at midnight Pacific time.', 'this comes before the warning about auto rounds');
-  assert.match(warned.youtubeNote, /about 0 more rounds today/);
+  assert.match(said(warned.youtubeNote), /about 0 more rounds today/);
   await late.send('settings', { auto: false, joinSeconds: 60 });
-  assert.match((await late.state()).youtubeNote, /about 1 more round today/);
+  assert.match(said((await late.state()).youtubeNote), /about 1 more round today/);
 });
 
 test('the quota warning: the dashboard is told what a match costs, and warned before a match could run out', async (t) => {
@@ -820,25 +858,25 @@ test('the quota warning: the dashboard is told what a match costs, and warned be
   assert.equal(early.youtubeNote, 'YouTube chat: this app has used about 1 of YouTube\'s 10,000 free units today. A match of one round uses about 35, or 125 with two draw replays and when the countdown runs 5 times because too few players join. That is enough for about 285 more matches today.');
   assert.equal(early.youtubeWarning, null);
   await fresh.send('settings', { joinSeconds: 60, voteSeconds: 60, graceSeconds: 30 });
-  assert.match((await fresh.state()).youtubeNote, /one round uses about 80, or 250 with two draw replays/);
+  assert.match(said((await fresh.state()).youtubeNote), /one round uses about 80, or 250 with two draw replays/);
 
   // Best of three, back at the default times: a 15-unit join, then 20 units a round and 15 for each draw replay.
   await fresh.send('settings', { joinSeconds: 30, voteSeconds: 20, graceSeconds: 8, pointsToWin: 2 });
-  assert.match((await fresh.state()).youtubeNote, /A match to 2 points uses about 55 to 75, or up to 225 when every round is drawn twice first and the countdown runs 5 times because too few players join\. That is enough for about 133 more matches today\./);
+  assert.match(said((await fresh.state()).youtubeNote), /A match to 2 points uses about 55 to 75, or up to 225 when every round is drawn twice first and the countdown runs 5 times because too few players join\. That is enough for about 133 more matches today\./);
   await fresh.send('settings', { pointsToWin: 3 });
-  assert.match((await fresh.state()).youtubeNote, /A match to 3 points uses about 75 to 115, or up to 325 /);
+  assert.match(said((await fresh.state()).youtubeNote), /A match to 3 points uses about 75 to 115, or up to 325 /);
 
   const longer = await appWithUnitsUsed(t, 9_874);
   await longer.send('settings', { game: 'rps' });
   assert.equal((await longer.state()).youtubeWarning, null, 'exactly enough for the longest match to one point');
   await longer.send('settings', { pointsToWin: 2 });
-  assert.match((await longer.state()).youtubeWarning, /about 125 units are left by this app's count, and a match can use 225/);
+  assert.match(said((await longer.state()).youtubeWarning), /about 125 units are left by this app's count, and a match can use 225/);
 
   const late = await appWithUnitsUsed(t, 9_950);
   await late.send('settings', { game: 'rps' });
   const warned = await late.state();
   assert.equal(warned.youtubeWarning, 'YouTube\'s free daily allowance is nearly used up: about 49 units are left by this app\'s count, and a match can use 125. If it runs out during a match, YouTube chat drops out. It resets at midnight Pacific time.');
-  assert.match(warned.youtubeNote, /about 1 more match today/);
+  assert.match(said(warned.youtubeNote), /about 1 more match today/);
   assert.doesNotMatch(JSON.stringify(warned) + JSON.stringify(early), new RegExp(KEY), 'the key is never in what the pages are sent');
 
   const none = await appWith(t);
@@ -861,10 +899,10 @@ test('YouTube will not push: the match is played with the old reads, and the das
   await type('Yana', '!rock', Date.now() - 100);
   t.mock.timers.tick(1);
   await until(() => made.game.state.phase === 'reveal', 'the reveal');
-  assert.deepEqual(made.game.state.result.split, { youtube: { rock: 2, paper: 0, scissors: 0 } });
+  assert.deepEqual(resultIn(made).split, { youtube: { rock: 2, paper: 0, scissors: 0 } });
   const { youtubeNote } = await state();
   // The stand-in asks for a second between old reads.
-  assert.match(youtubeNote, /A match of one round uses about 305,.* YouTube would not push chat \(HTTP 403, forbidden\), so it is read every few seconds/);
+  assert.match(said(youtubeNote), /A match of one round uses about 305,.* YouTube would not push chat \(HTTP 403, forbidden\), so it is read every few seconds/);
 });
 
 test('the game and both games\' settings are kept across a restart, in the same file as before', async (t) => {
@@ -872,16 +910,16 @@ test('the game and both games\' settings are kept across a restart, in the same 
   const first = await appWith(t, { settingsFile });
   await first.send('settings', { maxPlayers: 20 });
   await first.send('settings', { game: 'rps', graceSeconds: 3 });
-  await until(() => JSON.parse(readFileSync(settingsFile, 'utf8')).game === 'rps', 'the game saved');
+  await until(() => at(JSON.parse(readFileSync(settingsFile, 'utf8')), 'game') === 'rps', 'the game saved');
   assert.deepEqual(JSON.parse(readFileSync(settingsFile, 'utf8')), {
     joinSeconds: 60, roundSeconds: 300, maxPlayers: 20, auto: false,
     game: 'rps', rps: { joinSeconds: 30, voteSeconds: 20, graceSeconds: 3, pointsToWin: 1, auto: false },
   });
   const second = await appWith(t, { settingsFile });
   assert.equal((await second.state()).game, 'rps');
-  assert.equal(second.app.game.state.settings.graceSeconds, 3);
+  assert.equal(rpsIn(second.app).state.settings.graceSeconds, 3);
   await second.send('settings', { game: 'trapdoors' });
-  assert.equal(second.app.game.state.settings.maxPlayers, 20);
+  assert.equal(trapdoorsIn(second.app).state.settings.maxPlayers, 20);
 });
 
 test('both games start with auto off, also when it was on at the last stop', async (t) => {
@@ -895,7 +933,7 @@ test('both games start with auto off, also when it was on at the last stop', asy
 
 test('in every stage of a Trapdoors round, End round stops it and what auto would open, and Open round works at once', async (t) => {
   const { app: made, send } = await appWith(t);
-  const trapdoors = made.game;
+  const trapdoors = trapdoorsIn(made);
   for (const stage of ['idle', 'joining', 'running', 'finished']) {
     await send('settings', { auto: true });
     if (stage !== 'idle') await send('open');
@@ -904,7 +942,7 @@ test('in every stage of a Trapdoors round, End round stops it and what auto woul
       await send('start');
     }
     if (stage === 'finished') {
-      const { startedAt, durationMs } = trapdoors.state.round;
+      const { startedAt, durationMs } = expected(trapdoors.state.round, 'a round');
       trapdoors.tick(startedAt + durationMs);
       assert.ok(trapdoors.state.reopenAt, 'auto is waiting to open the next round');
     }
@@ -923,7 +961,7 @@ test('in every stage of a Trapdoors round, End round stops it and what auto woul
 test('in every stage of a match the split is answered, End match stops it and what auto would open, and Open match works at once', async (t) => {
   const { app: made, send } = await appWith(t);
   await send('settings', { game: 'rps' });
-  const rps = made.game;
+  const rps = rpsIn(made);
   const stages = ['idle', 'joining', 'vote', 'lock', 'reveal', 'finished'];
   for (const stage of stages) {
     await send('settings', { auto: true });
@@ -934,10 +972,10 @@ test('in every stage of a match the split is answered, End match stops it and wh
       await send('sim-say', { name: 'Ann', text: '!rock', side: 'twitch' });
       await send('sim-say', { name: 'Bob', text: '!paper', side: 'youtube' });
     }
-    while (rps.state.phase !== stage) rps.tick(rps.state.endsAt);
+    while (rps.state.phase !== stage) rps.tick(expected(rps.state.endsAt, 'an end of the stage'));
     const split = await send('split');
     assert.equal(split.status, 200, stage);
-    assert.deepEqual(Object.keys((await split.json()).data), ['twitch', 'youtube'], stage);
+    assert.deepEqual(Object.keys(expected(at(await split.json(), 'data'), 'a split')), ['twitch', 'youtube'], stage);
     assert.equal((await send('end')).status, 200, stage);
     assert.deepEqual([rps.state.phase, rps.state.endsAt, rps.state.settings.auto], ['idle', null, false], stage);
     rps.tick(Date.now() + 60 * 60 * 1000);
@@ -966,13 +1004,13 @@ test('the pages: the home page at / and /dashboard, and a dashboard for each gam
   for (const [path, name] of [['/', 'home page'], ['/dashboard', 'home page'], ['/trapdoors', 'Trapdoors dashboard'], ['/rps', 'rock paper scissors dashboard']]) {
     const res = await fetch(base + path);
     assert.equal(res.status, 200, path);
-    assert.match(res.headers.get('content-type'), /^text\/html/);
-    assert.match(res.headers.get('content-security-policy'), /^default-src 'self'/, path);
+    assert.match(said(res.headers.get('content-type')), /^text\/html/);
+    assert.match(said(res.headers.get('content-security-policy')), /^default-src 'self'/, path);
     assert.match(await res.text(), new RegExp(`<title>${name}</title>`), path);
   }
   const asset = await fetch(`${base}/assets/index-Ab_1-2.js`);
   assert.equal(await asset.text(), 'built();');
-  assert.match(asset.headers.get('content-type'), /^text\/javascript/);
+  assert.match(said(asset.headers.get('content-type')), /^text\/javascript/);
 });
 
 test('only built files are served from the built pages', async () => {
@@ -987,17 +1025,17 @@ test('pages that are not built say what to run', async (t) => {
   for (const path of ['/', '/dashboard', '/trapdoors', '/rps']) {
     const res = await fetch(`http://127.0.0.1:${made.port}${path}`);
     assert.equal(res.status, 404, path);
-    assert.match((await res.json()).error, /bun run start/, path);
+    assert.match(await reasonOf(res), /bun run start/, path);
   }
 });
 
 // The addresses a streamer put in OBS never change: /full and /overlay show whichever game is selected.
 test('the full view and overlay addresses serve the selected game\'s page', async (t) => {
   const { send, app: made } = await appWith(t, { pagesDir: builtPages() });
-  const page = async (path) => {
+  const page = async (path: string): Promise<string> => {
     const res = await fetch(`http://127.0.0.1:${made.port}${path}`);
     assert.equal(res.status, 200, path);
-    assert.match(res.headers.get('content-type'), /^text\/html/);
+    assert.match(said(res.headers.get('content-type')), /^text\/html/);
     return res.text();
   };
   for (const path of ['/full', '/overlay']) assert.match(await page(path), /Trapdoors/, `${path} with Trapdoors selected`);
@@ -1021,14 +1059,14 @@ test('a stream page that is not built says what to run', async (t) => {
     for (const path of ['/full', '/overlay']) {
       const res = await fetch(`http://127.0.0.1:${made.port}${path}`);
       assert.equal(res.status, 404, `${path} with ${game} selected`);
-      assert.match((await res.json()).error, /bun run start/, `${path} with ${game} selected`);
+      assert.match(await reasonOf(res), /bun run start/, `${path} with ${game} selected`);
     }
   }
 });
 
 // --- choosing a game ---
 
-const errorOf = async (res) => [res.status, (await res.json()).error];
+const errorOf = async (res: Response): Promise<readonly [status: number, error: string]> => [res.status, await reasonOf(res)];
 
 test('choosing the other game while a round is on is refused, and only a request that says so ends the round', async (t) => {
   const { send, state } = await appWith(t);
@@ -1057,7 +1095,7 @@ test('choosing the other game while a round is on is refused, and only a request
 test('a round that is over is not "on": the other game can be chosen without asking, unless auto is about to open the next one', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
   const { app: made, send, state } = await appWith(t);
-  const finish = async () => {
+  const finish = async (): Promise<void> => {
     await send('open');
     await send('sim-join', { count: 2 });
     await send('start');
@@ -1077,7 +1115,7 @@ test('a round that is over is not "on": the other game can be chosen without ask
 
 test('the pages are told which real chats are in the round or the match', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
-  const real = async (state) => (await state()).realChats;
+  const real = async (state: ReadState): Promise<PublicState['realChats']> => (await state()).realChats;
   const none = await appWith(t);
   await none.send('open');
   assert.deepEqual(await real(none.state), [], 'fake chatters are not a real chat');
@@ -1107,7 +1145,7 @@ test('the pages are told which real chats are in the round or the match', async 
   await send('end');
   await send('open');
   twitch.report({ status: 'connected' });
-  assert.deepEqual((await state()).sides, ['streamer', 'youtube']);
+  assert.deepEqual(rpsOf(await state()).sides, ['streamer', 'youtube']);
   assert.deepEqual(await real(state), ['youtube'], 'Twitch chat is not a side of this match');
 });
 
@@ -1117,7 +1155,7 @@ const VIDEO = 'dQw4w9WgXcQ';
 const NEXT_VIDEO = 'abcdefghij-';
 
 /** The whole app with the real YouTube adapter, a key and no stream yet, as main() makes it. */
-const appWithKey = async (t, options = {}) => {
+const appWithKey = async (t: TestContext, options: AppOptions = {}) => {
   const fake = await startFakeYouTube();
   t.after(() => fake.close());
   const made = await appWith(t, { adapters: [createYouTubeAdapter({ apiKey: KEY }, { apiUrl: fake.apiUrl })], ...options });
@@ -1134,7 +1172,7 @@ test('a pasted YouTube link takes effect without a restart, is replaced by the n
   assert.equal((await send('youtube-link', { link: `https://www.youtube.com/live/${VIDEO}?feature=share` })).status, 200);
   await youtubeIs(state, 'connected');
   assert.deepEqual((await state()).youtube, { hasKey: true, videoId: VIDEO });
-  assert.equal(fake.requests.at(-1).params.id, VIDEO);
+  assert.equal(fake.requests.at(-1)?.params.id, VIDEO);
 
   for (const link of ['https://www.youtube.com/@name/live', 'hello', undefined]) {
     const [status, error] = await errorOf(await send('youtube-link', { link }));
@@ -1144,13 +1182,13 @@ test('a pasted YouTube link takes effect without a restart, is replaced by the n
   assert.equal((await state()).youtube.videoId, VIDEO, 'a refused link changes nothing');
 
   await send('youtube-link', { link: `youtu.be/${NEXT_VIDEO}` });
-  await until(() => fake.requests.at(-1).params.id === NEXT_VIDEO, 'the new stream to be asked for');
-  assert.equal(JSON.parse(readFileSync(settingsFile, 'utf8')).youtubeVideoId, NEXT_VIDEO);
+  await until(() => fake.requests.at(-1)?.params.id === NEXT_VIDEO, 'the new stream to be asked for');
+  assert.equal(at(JSON.parse(readFileSync(settingsFile, 'utf8')), 'youtubeVideoId'), NEXT_VIDEO);
 
   // A restart during the stream keeps it, and asks for that stream at once.
   const again = await appWithKey(t, { settingsFile });
   await youtubeIs(again.state, 'connected');
-  assert.equal(again.fake.requests[0].params.id, NEXT_VIDEO);
+  assert.equal(again.fake.requests[0]?.params.id, NEXT_VIDEO);
 
   // The next day: the saved stream has ended.
   const ended = { liveStreamingDetails: { actualEndTime: '2026-12-15T10:00:00Z' } };
@@ -1159,7 +1197,7 @@ test('a pasted YouTube link takes effect without a restart, is replaced by the n
   nextDay.videos.set(NEXT_VIDEO, ended);
   const late = await appWith(t, { settingsFile, adapters: [createYouTubeAdapter({ apiKey: KEY }, { apiUrl: nextDay.apiUrl })] });
   await youtubeIs(late.state, 'error');
-  assert.match((await youtubeIn(late.state)).detail, /stream has ended\. Paste the link of the new one/);
+  assert.match(said((await youtubeIn(late.state)).detail), /stream has ended\. Paste the link of the new one/);
   assert.doesNotMatch(JSON.stringify(await late.state()) + readFileSync(settingsFile, 'utf8'), new RegExp(KEY));
 
   // Disconnect forgets the stream.
@@ -1184,7 +1222,7 @@ test('the YouTube link is a control action, and without an API key it says how t
   }
   // The stream is kept for when the key is there. A saved id that is not one is forgotten, and the settings stay.
   await send('settings', { joinSeconds: 50 });
-  assert.equal(JSON.parse(readFileSync(settingsFile, 'utf8')).youtubeVideoId, VIDEO);
+  assert.equal(at(JSON.parse(readFileSync(settingsFile, 'utf8')), 'youtubeVideoId'), VIDEO);
   writeFileSync(settingsFile, JSON.stringify({ joinSeconds: 45, youtubeVideoId: '../../etc' }));
   const odd = await appWithKey(t, { settingsFile });
   assert.equal(odd.app.game.state.settings.joinSeconds, 45);
@@ -1198,7 +1236,7 @@ test('a link pasted during a round: that round hears the new stream', async (t) 
   await youtubeIs(state, 'connected');
   await until(() => fake.open === 1, 'the connection');
   fake.say('Yuri', '!join', Date.now() + 1_000);
-  await until(() => made.game.state.players.length === 1, 'the player');
+  await until(() => trapdoorsIn(made).state.players.length === 1, 'the player');
   assert.deepEqual((await state()).realChats, ['youtube']);
 });
 
