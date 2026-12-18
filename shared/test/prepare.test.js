@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { prepare } from '../prepare.js';
+import { prepare } from '../prepare.ts';
 
 /** A small copy of the repo, and stand-ins for installing and building. `fails` names the steps that do not work. */
 function checkout() {

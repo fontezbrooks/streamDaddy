@@ -224,7 +224,7 @@ export async function startFakeTwitch({ interval = 5 } = {}) {
 }
 
 if (import.meta.main) {
-  const { prepare } = await import('../prepare.js');
+  const { prepare } = await import('../prepare.ts');
   const { createApp } = await import('../server.js');
   const { createTwitchAuth } = await import('../twitch-auth.ts');
   const { createTwitchAdapter } = await import('../adapters/twitch.ts');

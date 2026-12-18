@@ -185,7 +185,7 @@ if (import.meta.main) {
   const { mkdtempSync, writeFileSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
-  const { prepare } = await import('../prepare.js');
+  const { prepare } = await import('../prepare.ts');
   const { createApp } = await import('../server.js');
   const { createYouTubeAdapter, quotaDay } = await import('../adapters/youtube.ts');
   prepare();
