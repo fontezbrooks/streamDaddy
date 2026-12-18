@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { expected } from '../../../shared/read.ts';
 import { createGame } from '../game.ts';
 import { phaseText, timerText } from '../web/src/view.ts';
 
 const T0 = 1_000_000;
-const join = (game, name) => game.handleChat({ platform: 'sim', userId: name, displayName: name, text: '!join' }, T0);
+const join = (game: ReturnType<typeof createGame>, name: string): boolean => game.handleChat({ platform: 'sim', userId: name, displayName: name, text: '!join' }, T0);
 
 test('the dashboard says what stage a round is in, and how long is left', () => {
   const game = createGame({ seed: 3 });
@@ -25,7 +26,7 @@ test('the dashboard says what stage a round is in, and how long is left', () => 
 
   game.setSettings({ auto: true }, T0);
   game.tick(T0 + 60_000);
-  assert.equal(phaseText(game.state), `Round over. ${game.state.winner.name} won.`);
+  assert.equal(phaseText(game.state), `Round over. ${expected(game.state.winner, 'a winner').name} won.`);
   assert.equal(timerText(game.state, T0 + 60_000), 'Next round in 0:10');
 });
 
