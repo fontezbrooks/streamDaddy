@@ -5,7 +5,7 @@ import { writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createGame, checkSettings, MIN_ROUND_MS, WINNER_PAUSE_MS, MAX_EMPTY_COUNTDOWNS } from '../games/trapdoors/game.ts';
-import { createRps, checkSettings as checkRpsSettings, MAX_EMPTY_COUNTDOWNS as MAX_EMPTY_RPS_COUNTDOWNS, SIDES, MAX_REPLAYS, REPLAY_VOTE_MS, maxRounds } from '../games/rock-paper-scissors/rps.js';
+import { createRps, checkSettings as checkRpsSettings, MAX_EMPTY_COUNTDOWNS as MAX_EMPTY_RPS_COUNTDOWNS, SIDES, MAX_REPLAYS, REPLAY_VOTE_MS, maxRounds } from '../games/rock-paper-scissors/rps.ts';
 import { createSimulator } from './adapters/simulator.ts';
 import { createTwitchAdapter } from './adapters/twitch.ts';
 import { createYouTubeAdapter, quotaHours, unitsFor, LAST_WAIT_SECONDS, DAILY_QUOTA_UNITS } from './adapters/youtube.ts';
@@ -161,7 +161,7 @@ function trapdoorsAllowance(settings, quota) {
 /**
  * Rock paper scissors listens to YouTube chat from the join to the end of the lock, and a few seconds more for late votes.
  * What a match costs is arithmetic from the settings and how long YouTube last kept a connection open.
- * @param {import('../games/rock-paper-scissors/rps.js').Settings} settings
+ * @param {import('../games/rock-paper-scissors/rps.ts').Settings} settings
  * @param {Quota} quota
  */
 function rpsAllowance(settings, quota) {

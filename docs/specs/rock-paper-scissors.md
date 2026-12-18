@@ -176,7 +176,7 @@ Paths are the ones in [Repo layout](#repo-layout-several-games).
 
 **Changes:**
 
-- `games/trapdoors/game.ts` is Trapdoors from `planRound` down. The new rules go in `games/rock-paper-scissors/rps.js` of the same shape (`state`, `onChange`, `handleChat`, `tick`, `setSettings`). The server picks one by the Game setting.
+- `games/trapdoors/game.ts` is Trapdoors from `planRound` down. The new rules go in `games/rock-paper-scissors/rps.ts` of the same shape (`state`, `onChange`, `handleChat`, `tick`, `setSettings`). The server picks one by the Game setting.
 - The server gets a public form of the state without the split, and a token-protected request for the split ([the rule](#votes-are-private-until-the-reveal)).
 - Chat is listened to only while joining. It must also be listened to during a vote. For YouTube quota that is about 15 units for the join and 20 per vote, so about 35 for a one-round match and about 285 matches a day. Arithmetic, not measured.
 - The YouTube adapter passes on each message's send time, and the reveal waits a little for late ones.
@@ -196,7 +196,7 @@ shared/                       what both games use
   twitch-auth.ts, rng.ts
   dev/fake-twitch.js
 games/trapdoors/              game.ts, its plain pages, its tests
-games/rock-paper-scissors/    rps.js, its tests, and web/ for its React pages
+games/rock-paper-scissors/    rps.ts, its tests, and web/ for its React pages
 ```
 
 - **One folder per game, one shared folder.** A new game is a new folder under `games/`. There is no plugin system: the server imports each game by name.
@@ -217,7 +217,7 @@ games/rock-paper-scissors/    rps.js, its tests, and web/ for its React pages
 One pull request each.
 
 1. **The repo layout** above. No behaviour change, no rock paper scissors code.
-2. **The rules, playable with fake chatters.** `rps.js` with tests, the Game setting, simulator sides and fake votes, the public state without the split and the test that proves it, and a bare React dashboard page that runs a whole match and shows the result as text.
+2. **The rules, playable with fake chatters.** `rps.ts` with tests, the Game setting, simulator sides and fake votes, the public state without the split and the test that proves it, and a bare React dashboard page that runs a whole match and shows the result as text.
 3. **The overlay and full view:** drawn hands, clock, lock, reveal, match over. Also the request for the split and the dashboard's **Show the split**. Built.
 4. **Chat against the streamer.** After this you can play with one chat. Built.
 5. **Real YouTube chat,** straight after, because you stream to both at once (decision 2): listening during votes, the read after the lock, the disconnect rule, the quota warning. After this the first live test is the real game, Twitch against YouTube. Built, and tried only against a local stand-in for YouTube.

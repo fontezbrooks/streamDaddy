@@ -28,6 +28,9 @@ export function listAt(value: unknown, ...path: Path): readonly unknown[] {
 /** What a table of ours has under a name from outside, or undefined. It never finds what every object has, such as `constructor`. */
 export const entryOf = <Entry>(table: Readonly<Record<string, Entry>>, name: string): Entry | undefined => (Object.hasOwn(table, name) ? table[name] : undefined);
 
+/** Whether a value from outside is one of a list of ours. */
+export const isOneOf = <Item>(list: readonly Item[], value: unknown): value is Item => list.some((item) => item === value);
+
 export const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** For a value that has to be there. Throws when it is not. */
