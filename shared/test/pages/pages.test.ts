@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chromium, type Browser, type Page } from 'playwright-core';
+import { chromium, type Browser, type Page, type Route } from 'playwright-core';
 import { createApp } from '../../server.js';
 import { sameAsRecorded } from '../recorded.ts';
 import { look } from './look.ts';
@@ -44,9 +44,9 @@ const at = (value: unknown, ...path: string[]): unknown => (
   path.reduce<unknown>((inside, name) => (typeof inside === 'object' && inside !== null ? Object.getOwnPropertyDescriptor(inside, name)?.value : undefined), value)
 );
 
-/** A server of its own for one test, with the built pages. */
-async function serve(t: TestContext, { port = 0, settingsFile }: { port?: number; settingsFile?: string } = {}) {
-  const app = createApp({ token: TOKEN, seed: 3, ...(settingsFile && { settingsFile }) });
+/** A server of its own for one test, with the built pages unless `pagesDir` names another folder. */
+async function serve(t: TestContext, { port = 0, settingsFile, pagesDir }: { port?: number; settingsFile?: string; pagesDir?: string } = {}) {
+  const app = createApp({ token: TOKEN, seed: 3, ...(settingsFile && { settingsFile }), ...(pagesDir && { pagesDir }) });
   await app.listen(port);
   t.after(() => app.close());
   const base = `http://127.0.0.1:${app.port}`;
@@ -72,8 +72,18 @@ async function serve(t: TestContext, { port = 0, settingsFile }: { port?: number
 }
 type Server = Awaited<ReturnType<typeof serve>>;
 
+/** Holds back the next connection a page makes to the public stream, until the test lets it go on. */
+const holdConnection = (page: Page): Promise<Route> => new Promise((resolve) => { void page.route('**/events', resolve, { times: 1 }); });
+
+interface OpenOptions {
+  width?: number;
+  height?: number;
+  /** Done when the page is loaded and has no message of the server yet. */
+  beforeConnected?: () => Promise<void>;
+}
+
 /** Opens a page, and keeps what goes wrong in it. */
-async function open(t: TestContext, base: string, path: string, { width = 1200, height = 1000 } = {}) {
+async function open(t: TestContext, base: string, path: string, { width = 1200, height = 1000, beforeConnected }: OpenOptions = {}) {
   const page = await browser.newPage({ viewport: { width, height }, reducedMotion: 'reduce' });
   page.setDefaultTimeout(LIMIT_MS);
   t.after(() => page.close());
@@ -93,8 +103,14 @@ async function open(t: TestContext, base: string, path: string, { width = 1200, 
       }
     };
   });
+  const held = beforeConnected && holdConnection(page);
   await page.goto(base + path);
-  // A test goes on when the page is connected. Trapdoors' pages stay blank when the game is changed before that.
+  if (held) {
+    const connection = await held;
+    await beforeConnected();
+    await connection.continue();
+  }
+  // A test goes on when the page is connected.
   await page.waitForFunction(() => document.documentElement.dataset.newest !== undefined);
   return { page, problems };
 }
@@ -227,6 +243,56 @@ test('rock paper scissors on stream looks as it did in a match to two points aga
     await stage('after the house picked');
   })
 ));
+
+// --- the game is changed before a page has its first message ---
+
+for (const { path, ...size } of VIEWS) {
+  const showsRps = (page: Page, when: string): Promise<unknown> => (
+    page.waitForFunction((title) => new RegExp(title).test(document.title), TITLES.rps?.source ?? '').catch(() => assert.fail(`${path} stays blank when the game is changed ${when}`))
+  );
+
+  test(`${path} shows the same whether the game is changed before its first message or after it`, { timeout: 60_000 }, async (t) => {
+    const server = await serve(t);
+    const after = await open(t, server.base, path, size);
+    const before = await open(t, server.base, path, { ...size, beforeConnected: () => server.send('settings', { game: 'rps' }) });
+    // The overlay shows nothing between matches.
+    await server.send('open');
+    await server.send('sim-join', { count: 1, side: 'twitch' });
+    await showsRps(before.page, 'before its first message');
+    assert.deepEqual(await settled(before.page, server), await settled(after.page, server));
+    assert.deepEqual([...before.problems, ...after.problems], []);
+  });
+
+  test(`${path} follows when Trapdoors is chosen and the game is changed back at once`, { timeout: 60_000 }, async (t) => {
+    const server = await serve(t);
+    await server.send('settings', { game: 'rps' });
+    const { page, problems } = await open(t, server.base, path, size);
+    // Twice: what a page remembers of the first time must not stop the second.
+    for (const when of ['back', 'back a second time']) {
+      const held = holdConnection(page);
+      await server.send('settings', { game: 'trapdoors' });
+      const connection = await held;
+      await server.send('settings', { game: 'rps' });
+      await connection.continue();
+      await showsRps(page, when);
+      await settled(page, server);
+    }
+    assert.deepEqual(problems, []);
+  });
+
+  test(`${path} stays as it is when the page of the other game is not built: it does not load itself over and over`, { timeout: 60_000 }, async (t) => {
+    const server = await serve(t, { pagesDir: mkdtempSync(join(tmpdir(), 'streamdaddy-pages-')) });
+    await server.send('settings', { game: 'rps' });
+    const { page, problems } = await open(t, server.base, path, size);
+    await page.evaluate(() => { document.documentElement.dataset.old = 'yes'; });
+    for (const action of ['open', 'end', 'open', 'end']) {
+      await server.send(action);
+      await page.waitForFunction((newest) => document.documentElement.dataset.newest === newest, await server.newest());
+    }
+    assert.deepEqual(await page.evaluate(() => [document.documentElement.dataset.old, document.body.hidden]), ['yes', true]);
+    assert.deepEqual(problems, []);
+  });
+}
 
 // --- a restart ---
 
