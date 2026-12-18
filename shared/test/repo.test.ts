@@ -27,7 +27,6 @@ const STILL_JAVASCRIPT = [
   'shared/pages.js',
   'shared/prepare.js',
   'shared/rng.js',
-  'shared/rules.js',
   'shared/server.js',
   'shared/start.js',
   'shared/test/adapters.test.js',

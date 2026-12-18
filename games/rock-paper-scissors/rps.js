@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { createRng } from '../../shared/rng.js';
-import { sanitizeName, isChatMessage, settingsChecker, whole, refuse, OK, MAX_TEXT_LENGTH, MAX_ID_LENGTH } from '../../shared/rules.js';
+import { sanitizeName, isChatMessage, settingsChecker, whole, refuse, OK, MAX_TEXT_LENGTH, MAX_ID_LENGTH } from '../../shared/rules.ts';
 
 /** The chats that can be a side. The first is the purple hand, the second the red one. */
 export const SIDES = Object.freeze(['twitch', 'youtube']);
