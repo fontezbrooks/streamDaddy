@@ -2,10 +2,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { clock, shownHand, verdict, pump, PUMPS, sideNames, pickNote, splitText, whyWon, scoreLine, clutchName, streakText, overDetail, lastWinnerText } from '../web/src/view.ts';
+import type { Hand, PerSide, Result, RpsState } from '../types.ts';
+
+type Phase = RpsState['phase'];
+/** What every match here has. A test adds the rest. */
+type Base = Pick<RpsState, 'phase' | 'result' | 'endsAt' | 'graceMs'> & { readonly settings: { readonly graceSeconds: number } };
 
 const SIDE_NAMES = { twitch: 'Twitch chat', youtube: 'YouTube chat' };
-const result = (twitch, youtube, outcome) => ({ hands: { twitch, youtube }, tied: { twitch: false, youtube: false }, outcome });
-const match = (phase, extra = {}) => ({ phase, result: null, endsAt: null, graceMs: 8000, settings: { graceSeconds: 8 }, ...extra });
+const result = (twitch: Hand | null, youtube: Hand | null, outcome: Result['outcome']) => ({ hands: { twitch, youtube }, tied: { twitch: false, youtube: false }, outcome });
+const base = (phase: Phase): Base => ({ phase, result: null, endsAt: null, graceMs: 8000, settings: { graceSeconds: 8 } });
+const match = <Extra extends object>(phase: Phase, extra: Extra): Base & Extra => ({ ...base(phase), ...extra });
 
 test('the clock rounds up and never goes below zero', () => {
   assert.equal(clock(19_001), '0:20');
@@ -16,13 +22,13 @@ test('the clock rounds up and never goes below zero', () => {
 test('before the reveal both sides show the fist, whatever the page was sent', () => {
   // A result must never be in the state this early. If a bug put one there, the page still draws fists.
   const leaked = result('paper', 'scissors', 'youtube');
-  for (const phase of ['idle', 'joining', 'vote', 'lock']) {
-    for (const side of ['twitch', 'youtube']) assert.equal(shownHand(match(phase, { result: leaked }), side), 'rock', phase);
+  for (const phase of ['idle', 'joining', 'vote', 'lock'] as const) {
+    for (const side of ['twitch', 'youtube'] as const) assert.equal(shownHand(match(phase, { result: leaked }), side), 'rock', phase);
   }
 });
 
 test('at the reveal and after it each side shows the hand it threw, or nothing when it did not vote', () => {
-  for (const phase of ['reveal', 'finished']) {
+  for (const phase of ['reveal', 'finished'] as const) {
     const shown = match(phase, { result: result('paper', null, 'twitch') });
     assert.equal(shownHand(shown, 'twitch'), 'paper');
     assert.equal(shownHand(shown, 'youtube'), null);
@@ -58,8 +64,8 @@ test('the pump uses the grace time this round started with, not a setting change
 
 // --- one chat against the streamer ---
 
-const AGAINST = ['twitch', 'streamer'];
-const thrown = (hands, outcome, house = false) => ({ hands, tied: {}, outcome, house });
+const AGAINST = ['twitch', 'streamer'] as const;
+const thrown = (hands: PerSide<Hand | null>, outcome: Result['outcome'], house = false) => ({ hands, tied: {}, outcome, house });
 
 test('a match of two chats is named as before', () => {
   assert.deepEqual(sideNames(match('vote', { sides: ['twitch', 'youtube'] })), SIDE_NAMES);
@@ -69,11 +75,11 @@ test('a match of two chats is named as before', () => {
 test('the streamer\'s side is named in plain text, and as the house only once the reveal says the house picked', () => {
   const house = thrown({ twitch: 'rock', streamer: 'paper' }, 'streamer', true);
   // A result must never be in the state this early. If a bug put one there, the name still says nothing.
-  for (const phase of ['idle', 'joining', 'vote', 'lock']) {
+  for (const phase of ['idle', 'joining', 'vote', 'lock'] as const) {
     assert.deepEqual(sideNames(match(phase, { sides: AGAINST, result: house })), { twitch: 'Twitch chat', streamer: 'The streamer' }, phase);
     assert.equal(pickNote(match(phase, { sides: AGAINST, result: house }), 'streamer'), null, phase);
   }
-  for (const phase of ['reveal', 'finished']) {
+  for (const phase of ['reveal', 'finished'] as const) {
     assert.deepEqual(sideNames(match(phase, { sides: AGAINST, result: house })), { twitch: 'Twitch chat', streamer: 'The house' });
     assert.equal(sideNames(match(phase, { sides: AGAINST, result: { ...house, house: false } })).streamer, 'The streamer');
   }
@@ -114,8 +120,10 @@ test('match over says why the winner won, without saying "takes the point" under
 
 // --- best of three, the clutch pick and the streak ---
 
-const CHATS = ['twitch', 'youtube'];
-const scored = (phase, extra = {}) => match(phase, { sides: CHATS, target: 2, round: 2, score: { twitch: 1, youtube: 0 }, winner: null, streak: null, ...extra });
+const CHATS = ['twitch', 'youtube'] as const;
+type Match = Pick<RpsState, 'sides' | 'target' | 'round' | 'score' | 'winner' | 'streak'>;
+type Shown = Pick<Result, 'hands' | 'outcome'> & Partial<Pick<Result, 'house' | 'clutch'>>;
+const scored = (phase: Phase, extra: Partial<Match> & { readonly result?: Shown } = {}) => match(phase, { sides: CHATS, target: 2, round: 2, score: { twitch: 1, youtube: 0 }, winner: null, streak: null, ...extra });
 
 test('the score is shown only when there is more than one point to win', () => {
   assert.equal(scoreLine(scored('vote')), '1 – 0');
@@ -123,15 +131,15 @@ test('the score is shown only when there is more than one point to win', () => {
 });
 
 test('the clutch pick is not looked at before the reveal, and not at match over', () => {
-  const held = { ...result('rock', 'scissors', 'twitch'), clutch: { side: 'twitch', name: 'Tess' } };
+  const held = { ...result('rock', 'scissors', 'twitch'), clutch: { side: 'twitch', name: 'Tess' } as const };
   // A result must never be in the state this early. If a bug put one there, the page still names nobody.
-  for (const phase of ['idle', 'joining', 'vote', 'lock', 'finished']) assert.equal(clutchName(scored(phase, { result: held })), null, phase);
+  for (const phase of ['idle', 'joining', 'vote', 'lock', 'finished'] as const) assert.equal(clutchName(scored(phase, { result: held })), null, phase);
   assert.equal(clutchName(scored('reveal', { result: held })), 'Tess');
   assert.equal(clutchName(scored('reveal', { result: { ...held, clutch: null } })), null);
 });
 
 test('match over: the streak from the second win on', () => {
-  const won = (count) => scored('finished', { winner: 'twitch', streak: { side: 'twitch', count } });
+  const won = (count: number) => scored('finished', { winner: 'twitch', streak: { side: 'twitch', count } });
   assert.equal(streakText(won(1)), null);
   assert.equal(streakText(won(3)), 'Twitch chat has won 3 in a row');
   assert.equal(streakText(scored('vote', { streak: { side: 'twitch', count: 3 } })), null, 'only at match over');

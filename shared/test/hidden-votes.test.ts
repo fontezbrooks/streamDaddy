@@ -5,15 +5,16 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { startFakeTwitch } from '../dev/fake-twitch.ts';
+import { startFakeTwitch, type FakeTerm, type FakeTwitch } from '../dev/fake-twitch.ts';
 import { userSettingsDir } from '../twitch-auth.ts';
-import { runTest } from '../dev/hidden-votes.ts';
+import { runTest, type TestConfig } from '../dev/hidden-votes.ts';
+import { expected, textAt } from '../read.ts';
 
 const FAST = { settleMs: 15, takeEffectMs: 5, arriveMs: 150, retryMs: 5, reconnectMs: 5 };
 const VIEWER = { id: '777', name: 'SecondAccount' };
 const SECRETS = /fakestreamer|secondaccount|4242|777|fake-(access|refresh|device|term|message)/i;
 
-let fake, dir, noteFile;
+let fake: FakeTwitch, dir: string, noteFile: string;
 beforeEach(async () => {
   fake = await startFakeTwitch({ interval: 0 });
   dir = mkdtempSync(join(tmpdir(), 'hidden-votes-'));
@@ -21,34 +22,45 @@ beforeEach(async () => {
 });
 afterEach(() => { fake.close(); rmSync(dir, { recursive: true, force: true }); });
 
+type Type = (who: string, text: string) => void;
+type Answer = string | ((question: string, run: { stop(): void }) => string | Promise<string>);
+type Answers = readonly (readonly [question: RegExp, answer: Answer])[];
+interface Streamer {
+  readonly answers?: Answers;
+  /** True: it did the typing. */
+  readonly onType?: (line: string, who: string, type: Type) => boolean;
+  readonly config?: Partial<TestConfig>;
+}
+interface Run { readonly done: ReturnType<typeof runTest>; readonly output: readonly string[]; stop(): void }
+
 /**
  * A streamer who does what the script says: approves the sign-in, types the lines it shows
  * from the account it names, and answers its questions.
  * `answers` are tried first: [pattern, answer or function]. `onType` can step in for the typing.
  */
-function start({ answers = [], onType, config = {} } = {}) {
+function start({ answers = [], onType, config = {} }: Streamer = {}): Run {
   const stopping = new AbortController();
-  const output = [];
-  let badges = [];
+  const output: string[] = [];
+  let badges: readonly string[] = [];
   let patience = 100;
-  const type = (who, text) => fake.type(text, who === 'SECOND' ? { ...VIEWER, badges } : { id: fake.user.user_id, name: 'FakeStreamer', badges: ['broadcaster'] });
-  const say = (text) => {
+  const type: Type = (who, text) => fake.type(text, who === 'SECOND' ? { ...VIEWER, badges } : { id: fake.user.user_id, name: 'FakeStreamer', badges: ['broadcaster'] });
+  const say = (text: string): void => {
     output.push(text);
     if (text.includes('twitch.tv/activate')) fake.approve();
     const who = text.match(/with your (SECOND|STREAMING) account/)?.[1];
     if (!who) return;
-    const lines = [...text.matchAll(/^ {6}(\S.*)$/gm)].map((match) => match[1]);
+    const lines = [...text.matchAll(/^ {6}(\S.*)$/gm)].map((match) => expected(match[1], 'a line to type'));
     setImmediate(() => { for (const line of lines) if (!onType?.(line, who, type)) type(who, line); });
   };
-  const usual = [
+  const usual: Answers = [
     [/Is that your streaming channel/, 'y'],
-    [/\/(un)?(vip|mod) /, (question) => { const [, un, role] = question.match(/\/(un)?(vip|mod) /); badges = un ? [] : [role === 'mod' ? 'moderator' : 'vip']; return ''; }],
+    [/\/(un)?(vip|mod) /, (question) => { const [, un, role] = expected(question.match(/\/(un)?(vip|mod) /), 'a command'); badges = un ? [] : [role === 'mod' ? 'moderator' : 'vip']; return ''; }],
     [/Can you see/, 'n'],
     [/What did Twitch show/, 'SecondAccount: your message is being held'],
     [/all right for your viewers/, 'y'],
     [/Still waiting/, () => (patience-- > 0 ? '' : 's')], // a busy computer is no reason to skip
   ];
-  const ask = async (question) => {
+  const ask = async (question: string): Promise<string> => {
     output.push(question);
     stopping.signal.throwIfAborted();
     const answer = [...answers, ...usual].find(([pattern]) => pattern.test(question))?.[1] ?? '';
@@ -57,10 +69,10 @@ function start({ answers = [], onType, config = {} } = {}) {
   const done = runTest({ say, ask, signal: stopping.signal }, { clientId: fake.clientId, noteFile, fetch: fake.fetch, WebSocket: fake.WebSocket, timing: FAST, ...config });
   return { done, output, stop: () => stopping.abort(new Error('Stopped.')) };
 }
-const texts = () => fake.terms.map((term) => term.text);
-const line = (result, number) => result.split('\n').find((row) => row.startsWith(`${number}. `));
-const until = async (check) => { for (let i = 0; i < 4000; i++) { if (check()) return; await new Promise((r) => setTimeout(r, 5)); } assert.fail('timed out'); };
-const assertNothingLeft = () => {
+const texts = (): string[] => fake.terms.map((term) => term.text);
+const line = (result: string, number: string): string => expected(result.split('\n').find((row) => row.startsWith(`${number}. `)), `an answer to question ${number}`);
+const until = async (check: () => boolean): Promise<void> => { for (let i = 0; i < 4000; i++) { if (check()) return; await new Promise((r) => setTimeout(r, 5)); } assert.fail('timed out'); };
+const assertNothingLeft = (): void => {
   assert.equal(existsSync(noteFile), false, 'no note is left behind');
   assert.equal(fake.accessTokens.size, 0, 'the sign-in was cancelled');
   assert.ok([...fake.held.values()].every((state) => state === 'DENY'), 'every held test message was cleared');
@@ -77,7 +89,7 @@ test('a whole run where everything works passes every question and leaves the ch
   assertNothingLeft();
   assert.equal(fake.held.size, 1 + 3 + 1 + 1 + 1, 'first vote, three in a row, streamer, VIP, moderator');
 
-  const asked = fake.requests.find((r) => r.path === '/oauth2/device').params.scopes.split(' ').sort();
+  const asked = expected(textAt(fake.requests.find((r) => r.path === '/oauth2/device'), 'params', 'scopes'), 'the scopes').split(' ').sort();
   assert.deepEqual(asked, ['moderator:manage:automod', 'moderator:manage:blocked_terms', 'user:read:chat']);
   const allowed = /^\/oauth2\/(device|token|validate|revoke)$|^\/helix\/(eventsub\/subscriptions|moderation\/blocked_terms|moderation\/automod\/message)$/;
   assert.ok(fake.requests.every((r) => allowed.test(r.path)), 'no chat is posted and no AutoMod setting is touched');
@@ -89,7 +101,7 @@ test('a whole run where everything works passes every question and leaves the ch
 });
 
 test('nothing is sent before the streamer says go, and no word is added on the wrong channel', async () => {
-  let sentEarly;
+  let sentEarly: number | undefined;
   const { done } = start({ answers: [[/Press Enter to start/, () => { sentEarly = fake.requests.length; return ''; }], [/Is that your streaming channel/, 'n']] });
   const { ok } = await done;
   assert.equal(ok, false);
@@ -163,7 +175,7 @@ test('votes that show in chat fail question 1, also when only the streamer saw t
   const seen = await start({ answers: [[/Can you see/, 'y']] }).done;
   assert.match(line(seen.result, '1'), /FAIL/);
   fake.exempt = ['plain'];
-  const leaky = (text, who, type) => { if (who !== 'SECOND' || !text.startsWith('!')) return false; fake.type(text, { ...VIEWER, badges: ['plain'] }); return true; };
+  const leaky: Streamer['onType'] = (text, who, type) => { if (who !== 'SECOND' || !text.startsWith('!')) return false; fake.type(text, { ...VIEWER, badges: ['plain'] }); return true; };
   const { result } = await start({ onType: leaky }).done;
   assert.match(line(result, '1'), /FAIL/);
   assert.match(line(result, '2'), /FAIL/);
@@ -175,7 +187,7 @@ test('a connection that drops during a step repeats the step instead of calling 
   const { done, output } = start({ onType: (text) => {
     if (dropped || text !== '!rock') return false;
     dropped = true;
-    fake.sockets.at(-1).drop();
+    expected(fake.sockets.at(-1), 'a connection').drop();
     return true;
   } });
   const { result } = await done;
@@ -204,15 +216,15 @@ test('stopping in the middle removes the words, clears held messages and says wh
 });
 
 test('a role still given when the test stops is named, so the streamer can take it back', async () => {
-  const run = start({ onType: (text) => { if (text.startsWith('hello as')) { run.stop(); return true; } return false; } });
+  const run: Run = start({ onType: (text) => { if (text.startsWith('hello as')) { run.stop(); return true; } return false; } });
   await run.done;
   assert.match(run.output.at(-1) + run.output.join('\n'), /Still to do[^]*\/unvip secondaccount/);
 });
 
 test('after a crash the next start removes what the last one added, and nothing else', async () => {
   const own = fake.addTerm('my own word');
-  let reached;
-  const crashed = new Promise((resolve) => { reached = resolve; });
+  let reached = (): void => {};
+  const crashed = new Promise<void>((resolve) => { reached = resolve; });
   start({ answers: [[/Can you see/, () => { reached(); return new Promise(() => {}); }]] }); // never answers: as if killed here
   await crashed;
   assert.deepEqual(texts(), ['!scissors', '!paper', '!rock', 'my own word']);
@@ -222,12 +234,12 @@ test('after a crash the next start removes what the last one added, and nothing 
   const leftHeld = [...fake.held.keys()];
   assert.equal(leftHeld.length, 1);
 
-  let termsAtFirstStep;
+  let termsAtFirstStep: string[] | undefined;
   const second = start({ onType: (text) => { termsAtFirstStep ??= texts(); return false; } });
   assert.equal((await second.done).ok, true);
   assert.deepEqual(termsAtFirstStep, ['my own word']);
   assert.deepEqual(fake.terms, [own]);
-  assert.equal(fake.held.get(leftHeld[0]), 'DENY');
+  assert.equal(fake.held.get(expected(leftHeld[0], 'a held message')), 'DENY');
   assert.equal(existsSync(noteFile), false);
 });
 
@@ -243,14 +255,14 @@ test('a crash between asking and the answer: only a word made at that moment is 
 });
 
 test('a word someone else adds while the test is waiting is not taken for its own', async () => {
-  let own;
+  let own: FakeTerm | undefined;
   const { done } = start({ onType: (text) => { if (text.startsWith('hello ')) own ??= fake.addTerm('!rock'); return false; } });
   await done;
   assert.deepEqual(fake.terms, [own]);
 });
 
 test('a word whose answer got lost, or that was being added when the test was stopped, is removed too', async () => {
-  const losing = async (url, init) => {
+  const losing: TestConfig['fetch'] = async (url, init) => {
     const response = await fake.fetch(url, init);
     if (init.method === 'POST' && String(url).includes('blocked_terms')) throw new Error('the answer got lost');
     return response;
@@ -260,7 +272,7 @@ test('a word whose answer got lost, or that was being added when the test was st
   assert.deepEqual(texts(), []);
   assertNothingLeft();
 
-  const run = start({ config: { fetch: (url, init) => { if (init.method === 'POST' && String(url).includes('blocked_terms')) run.stop(); return fake.fetch(url, init); } } });
+  const run: Run = start({ config: { fetch: (url, init) => { if (init.method === 'POST' && String(url).includes('blocked_terms')) run.stop(); return fake.fetch(url, init); } } });
   assert.equal((await run.done).ok, false);
   assert.ok(fake.requests.filter((r) => r.params.text === '!rock').length >= 2, 'the word did reach Twitch');
   assert.deepEqual(texts(), []);
@@ -269,11 +281,11 @@ test('a word whose answer got lost, or that was being added when the test was st
 
 test('the time of asking is fresh, so a lost answer is recognised after a long wait', async () => {
   let passed = 0;
-  const slow = async (url, init) => {
+  const slow: TestConfig['fetch'] = async (url, init) => {
     const isTerms = String(url).includes('blocked_terms');
     const response = await fake.fetch(url, init);
     if (isTerms && init.method === 'POST') { fake.terms = fake.terms.map((term) => ({ ...term, created_at: new Date(Date.now() + passed).toISOString() })); throw new Error('lost'); }
-    return { ok: response.ok, status: response.status, json: () => response.json(), headers: new Headers({ date: new Date(Date.now() + passed).toUTCString() }) };
+    return new Response(response.body, { status: response.status, headers: { date: new Date(Date.now() + passed).toUTCString() } });
   };
   await start({ config: { fetch: slow }, onType: (text) => { if (text.startsWith('hello ')) passed += 5 * 60_000; return false; } }).done;
   assert.deepEqual(texts(), []);
@@ -291,7 +303,7 @@ test('when Twitch moves the connection the test carries on there', async () => {
   const { done } = start({ onType: (text) => {
     if (moved || text !== '!rock') return false;
     moved = true;
-    fake.sockets.at(-1).move();
+    expected(fake.sockets.at(-1), 'a connection').move();
     return false;
   } });
   const { result } = await done;
@@ -379,19 +391,20 @@ test('Ctrl+C in a real process cleans up, and the saved sign-in of the app is no
     fake.close();`;
   const child = spawn(process.execPath, ['--input-type=module', '-e', script], { cwd: dirname(import.meta.dirname), env, stdio: ['pipe', 'pipe', 'inherit', 'ipc'] });
   let output = '';
-  let end;
-  child.stdout.on('data', (chunk) => { output += chunk; });
+  let end: unknown;
+  const [typed, printed] = [expected(child.stdin, 'its input'), expected(child.stdout, 'its output')];
+  printed.on('data', (chunk) => { output += chunk; });
   child.on('message', (message) => { end = message; });
   const exited = new Promise((resolve) => child.on('exit', resolve));
   try {
     await until(() => output.includes('Press Enter to start'));
-    child.stdin.write('\n');
+    typed.write('\n');
     await until(() => output.includes('activate'));
     child.send('approve');
     await until(() => output.includes('Is that your streaming channel'));
-    child.stdin.write('y\n');
+    typed.write('y\n');
     await until(() => /hello \d+/.test(output));
-    child.send(output.match(/hello \d+/)[0]);
+    child.send(expected(output.match(/hello \d+/)?.[0], 'a line to type'));
     await until(() => output.includes('      !rock'));
     assert.equal(existsSync(join(settings, 'hidden-votes-test.json')), true);
     child.kill('SIGINT');

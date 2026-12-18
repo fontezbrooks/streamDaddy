@@ -4,18 +4,20 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startFakeTwitch } from '../dev/fake-twitch.ts';
-import { createTwitchAuth } from '../twitch-auth.ts';
+import { startFakeTwitch, type FakeTwitch } from '../dev/fake-twitch.ts';
+import { createTwitchAuth, type TwitchAuth, type TwitchAuthConfig, type TwitchAuthDeps } from '../twitch-auth.ts';
 import { createTwitchAdapter } from '../adapters/twitch.ts';
+import { at, expected, isObject, messageOf, textAt } from '../read.ts';
+import type { ChatStatus, Fetch, SignInCode } from '../types.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
-const until = async (check, what = 'condition') => {
+const tick = (ms = 5): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const until = async (check: () => boolean, what = 'condition'): Promise<void> => {
   for (let i = 0; i < 400; i++) { if (check()) return; await tick(); }
   assert.fail(`timed out waiting for ${what}`);
 };
 
-let fake, dir, tokenFile, clock;
+let fake: FakeTwitch, dir: string, tokenFile: string, clock: number;
 before(async () => { fake = await startFakeTwitch({ interval: 0 }); });
 after(() => fake.close());
 beforeEach(() => {
@@ -28,12 +30,18 @@ beforeEach(() => {
   fake.revokeAll();
 });
 
-const make = (config = {}, deps = {}) => createTwitchAuth(
+const make = (config: Partial<TwitchAuthConfig> = {}, deps: TwitchAuthDeps = {}): TwitchAuth => createTwitchAuth(
   { clientId: fake.clientId, tokenFile, ...config },
   { fetch: fake.fetch, sleep: () => tick(), now: () => clock, ...deps },
 );
-const saved = () => JSON.parse(readFileSync(tokenFile, 'utf8'));
-const connectAndApprove = async (auth) => {
+/** Everything in the saved file. The two tokens have to be there. */
+const saved = () => {
+  const file: unknown = JSON.parse(readFileSync(tokenFile, 'utf8'));
+  if (!isObject(file)) throw new Error('Expected an object in the saved file.');
+  const [accessToken, refreshToken] = [expected(textAt(file, 'accessToken'), 'an access token'), expected(textAt(file, 'refreshToken'), 'a refresh token')];
+  return { ...file, accessToken, refreshToken, clientId: file.clientId, login: file.login };
+};
+const connectAndApprove = async (auth: TwitchAuth): Promise<SignInCode | undefined> => {
   const started = await auth.connect();
   assert.equal(started.ok, true);
   fake.approve();
@@ -63,14 +71,15 @@ test('connect asks Twitch for a code with only the chat scope, then waits', asyn
   const auth = make();
   const result = await auth.connect();
   assert.equal(result.ok, true);
-  assert.match(result.data.userCode, /^FAKE/);
-  assert.match(result.data.verificationUri, /^https:\/\/www\.twitch\.tv\/activate/);
+  const code = expected(result.data, 'a code');
+  assert.match(code.userCode, /^FAKE/);
+  assert.match(code.verificationUri, /^https:\/\/www\.twitch\.tv\/activate/);
   assert.equal(auth.state.status, 'pending');
   assert.deepEqual(fake.requests[0], { path: '/oauth2/device', params: { client_id: fake.clientId, scopes: 'user:read:chat' }, token: '' });
   // The code is for the dashboard only: it is not in the state every view receives.
-  assert.ok(!JSON.stringify(auth.state).includes(result.data.userCode));
+  assert.ok(!JSON.stringify(auth.state).includes(code.userCode));
   // Pressing the button again shows the same code instead of starting over.
-  assert.deepEqual((await auth.connect()).data, result.data);
+  assert.deepEqual(at(await auth.connect(), 'data'), code);
   assert.equal(fake.requests.filter((r) => r.path === '/oauth2/device').length, 1);
   await auth.disconnect();
 });
@@ -87,7 +96,7 @@ test('after approval the tokens are saved in one private file and never appear i
   assert.equal(auth.tokens.get(), file.accessToken);
   const state = JSON.stringify(auth.state);
   assert.ok(!state.includes(file.accessToken) && !state.includes(file.refreshToken) && !state.includes('fake-device'));
-  const poll = fake.requests.find((r) => r.path === '/oauth2/token');
+  const poll = expected(fake.requests.find((r) => r.path === '/oauth2/token'), 'a question for the tokens');
   assert.equal(poll.params.grant_type, 'urn:ietf:params:oauth:grant-type:device_code');
   assert.equal(poll.params.scopes, 'user:read:chat');
   assert.equal(poll.params.client_secret, undefined);
@@ -159,8 +168,8 @@ test('a network failure while waiting is ridden out', async () => {
 });
 
 test('refresh saves the new refresh token before the new access token is used', async () => {
-  const usedBeforeSaved = [];
-  const watchingFetch = (url, init) => {
+  const usedBeforeSaved: string[] = [];
+  const watchingFetch: Fetch = (url, init) => {
     const token = (init?.headers?.Authorization ?? '').replace(/^(OAuth|Bearer) /, '');
     if (token && saved().accessToken !== token) usedBeforeSaved.push(token);
     return fake.fetch(url, init);
@@ -172,7 +181,7 @@ test('refresh saves the new refresh token before the new access token is used', 
 
   // The adapter finds the token dead (401), refreshes, and carries on.
   const adapter = createTwitchAdapter({ tokens: auth.tokens }, { fetch: watchingFetch, WebSocket: fake.WebSocket });
-  const statuses = [];
+  const statuses: ChatStatus[] = [];
   await adapter.start(() => {}, (s) => statuses.push(s));
   await until(() => statuses.at(-1)?.status === 'connected', 'adapter connected');
   adapter.stop();
@@ -182,7 +191,7 @@ test('refresh saves the new refresh token before the new access token is used', 
   assert.notEqual(second.accessToken, first.accessToken);
   assert.equal(auth.tokens.get(), second.accessToken);
   assert.deepEqual(usedBeforeSaved, []);
-  const refresh = fake.requests.find((r) => r.params.grant_type === 'refresh_token');
+  const refresh = expected(fake.requests.find((r) => r.params.grant_type === 'refresh_token'), 'a refresh');
   assert.deepEqual(refresh.params, { client_id: fake.clientId, grant_type: 'refresh_token', refresh_token: first.refreshToken });
   assert.equal(auth.state.login, 'fakestreamer');
   // The login is written to the file in the background, after the chat is already connected.
@@ -227,7 +236,7 @@ test('a revoked sign-in asks to connect again and deletes the file', async () =>
   await connectAndApprove(auth);
   const old = saved();
   fake.revokeAll();
-  await assert.rejects(auth.tokens.refresh(), (error) => error.fatal === true && !error.message.includes(old.refreshToken));
+  await assert.rejects(auth.tokens.refresh(), (error) => at(error, 'fatal') === true && !messageOf(error).includes(old.refreshToken));
   assert.equal(auth.state.status, 'idle');
   assert.match(auth.state.message, /no longer accepts/i);
   assert.match(auth.state.message, /Connect Twitch/);
@@ -251,7 +260,7 @@ test('a network failure during refresh keeps the sign-in', async () => {
   await connectAndApprove(auth);
   const before = saved();
   fake.down = true;
-  await assert.rejects(auth.tokens.refresh(), (error) => !error.fatal);
+  await assert.rejects(auth.tokens.refresh(), (error) => !at(error, 'fatal'));
   assert.equal(auth.state.status, 'connected');
   assert.deepEqual(saved(), before);
   fake.down = false;

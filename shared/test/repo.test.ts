@@ -7,41 +7,16 @@ import { files, read } from './repo-files.ts';
 
 const MAX_LINES = 800;
 
-/** The JavaScript that is still here. A file leaves this list when it becomes TypeScript. Nothing is ever added. */
-const STILL_JAVASCRIPT = [
-  'games/rock-paper-scissors/test/privacy.test.js',
-  'games/rock-paper-scissors/test/rps.test.js',
-  'games/rock-paper-scissors/test/view.test.js',
-  'games/trapdoors/test/game.test.js',
-  'games/trapdoors/test/view.test.js',
-  'shared/test/adapters.test.js',
-  'shared/test/hidden-votes.test.js',
-  'shared/test/prepare.test.js',
-  'shared/test/server.test.js',
-  'shared/test/traffic.test.js',
-  'shared/test/twitch-auth.test.js',
-  'shared/test/words.test.js',
-  'shared/test/youtube-link.test.js',
-];
-
-/** Longer than the limit before there was one. They are split when they become TypeScript. */
-const STILL_TOO_LONG = ['games/rock-paper-scissors/test/rps.test.js', 'shared/test/adapters.test.js', 'shared/test/server.test.js'];
-
-test('new code is TypeScript: no JavaScript file but those that were here before', () => {
+test('new code is TypeScript: no JavaScript file', () => {
   const javaScript = files.filter((file) => /\.[cm]?jsx?$/.test(file));
 
-  assert.deepEqual(javaScript.filter((file) => !STILL_JAVASCRIPT.includes(file)), [], 'write these in TypeScript');
-});
-
-test('the list of the JavaScript that is still here names no file that is gone', () => {
-  assert.deepEqual(STILL_JAVASCRIPT.filter((file) => !files.includes(file)), [], 'take these off the list');
+  assert.deepEqual(javaScript, [], 'write these in TypeScript');
 });
 
 test(`no source or test file has more than ${MAX_LINES} lines`, () => {
   const isTooLong = (file: string): boolean => /\.[cm]?[jt]sx?$/.test(file) && read(file).split('\n').length - 1 > MAX_LINES;
 
-  assert.deepEqual(files.filter((file) => isTooLong(file) && !STILL_TOO_LONG.includes(file)), [], 'split these');
-  assert.deepEqual(STILL_TOO_LONG.filter((file) => !files.includes(file) || !isTooLong(file)), [], 'take these off the list');
+  assert.deepEqual(files.filter(isTooLong), [], 'split these');
 });
 
 /** The folders of the pages. prepare.ts builds the pages again when a file in them changes, and not for a file elsewhere. */
