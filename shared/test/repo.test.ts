@@ -9,7 +9,6 @@ const MAX_LINES = 800;
 
 /** The JavaScript that is still here. A file leaves this list when it becomes TypeScript. Nothing is ever added. */
 const STILL_JAVASCRIPT = [
-  'games/rock-paper-scissors/test/privacy.test.js',
   'games/rock-paper-scissors/test/rps.test.js',
   'shared/test/adapters.test.js',
   'shared/test/server.test.js',
