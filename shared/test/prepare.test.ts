@@ -8,15 +8,15 @@ import { prepare } from '../prepare.ts';
 /** A small copy of the repo, and stand-ins for installing and building. `fails` names the steps that do not work. */
 function checkout() {
   const root = mkdtempSync(join(tmpdir(), 'streamdaddy-start-'));
-  const put = (file, text) => { mkdirSync(dirname(join(root, file)), { recursive: true }); writeFileSync(join(root, file), text); };
+  const put = (file: string, text: string): void => { mkdirSync(dirname(join(root, file)), { recursive: true }); writeFileSync(join(root, file), text); };
   for (const file of ['package.json', 'bun.lock', 'shared/package.json', 'games/trapdoors/package.json', 'games/rock-paper-scissors/package.json', 'tsconfig.json', 'vite.config.ts',
     'shared/ui/tokens.css', 'shared/home/main.tsx', 'games/trapdoors/web/src/main.tsx', 'games/rock-paper-scissors/web/src/main.tsx', 'shared/server.js']) put(file, file);
-  const ran = [], said = [], fails = new Set();
+  const ran: string[] = [], said: string[] = [], fails = new Set<string>();
   const steps = {
     install() { ran.push('install'); if (fails.has('install')) return false; put('node_modules/vite/package.json', '{}'); return true; },
     build() { ran.push('build'); if (fails.has('build')) return false; put('dist/shared/home/index.html', 'built'); return true; },
   };
-  const start = () => { ran.length = 0; said.length = 0; prepare({ root, steps, say: (text) => said.push(text) }); return [...ran]; };
+  const start = (): string[] => { ran.length = 0; said.length = 0; prepare({ root, steps, say: (text) => said.push(text) }); return [...ran]; };
   return { root, put, start, said, fails };
 }
 
