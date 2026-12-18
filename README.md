@@ -144,7 +144,7 @@ shared/
   home/                      the home page
   dev/, test/                the stand-ins; tests
 games/
-  trapdoors/                 game.js (rules), web/ (dashboard, React), public/ (full view and overlay, plain files), test/
+  trapdoors/                 game.ts (rules), web/ (dashboard, React), public/ (full view and overlay, plain files), test/
   rock-paper-scissors/       rps.js (rules), web/ (dashboard, and one page that is the full view and the overlay), test/
 ```
 

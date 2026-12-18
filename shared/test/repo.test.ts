@@ -13,7 +13,6 @@ const STILL_JAVASCRIPT = [
   'games/rock-paper-scissors/test/rps.test.js',
   'games/rock-paper-scissors/test/view.test.js',
   'games/rock-paper-scissors/web/src/view.js',
-  'games/trapdoors/game.js',
   'games/trapdoors/public/client.js',
   'games/trapdoors/test/game.test.js',
   'games/trapdoors/test/view.test.js',

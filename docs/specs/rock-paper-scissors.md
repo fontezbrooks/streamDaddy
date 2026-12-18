@@ -176,7 +176,7 @@ Paths are the ones in [Repo layout](#repo-layout-several-games).
 
 **Changes:**
 
-- `games/trapdoors/game.js` is Trapdoors from `planRound` down. The new rules go in `games/rock-paper-scissors/rps.js` of the same shape (`state`, `onChange`, `handleChat`, `tick`, `setSettings`). The server picks one by the Game setting.
+- `games/trapdoors/game.ts` is Trapdoors from `planRound` down. The new rules go in `games/rock-paper-scissors/rps.js` of the same shape (`state`, `onChange`, `handleChat`, `tick`, `setSettings`). The server picks one by the Game setting.
 - The server gets a public form of the state without the split, and a token-protected request for the split ([the rule](#votes-are-private-until-the-reveal)).
 - Chat is listened to only while joining. It must also be listened to during a vote. For YouTube quota that is about 15 units for the join and 20 per vote, so about 35 for a one-round match and about 285 matches a day. Arithmetic, not measured.
 - The YouTube adapter passes on each message's send time, and the reveal waits a little for late ones.
@@ -195,7 +195,7 @@ shared/                       what both games use
   adapters/                   simulator, Twitch, YouTube
   twitch-auth.ts, rng.ts
   dev/fake-twitch.js
-games/trapdoors/              game.js, its plain pages, its tests
+games/trapdoors/              game.ts, its plain pages, its tests
 games/rock-paper-scissors/    rps.js, its tests, and web/ for its React pages
 ```
 

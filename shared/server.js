@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createGame, checkSettings, MIN_ROUND_MS, WINNER_PAUSE_MS, MAX_EMPTY_COUNTDOWNS } from '../games/trapdoors/game.js';
+import { createGame, checkSettings, MIN_ROUND_MS, WINNER_PAUSE_MS, MAX_EMPTY_COUNTDOWNS } from '../games/trapdoors/game.ts';
 import { createRps, checkSettings as checkRpsSettings, MAX_EMPTY_COUNTDOWNS as MAX_EMPTY_RPS_COUNTDOWNS, SIDES, MAX_REPLAYS, REPLAY_VOTE_MS, maxRounds } from '../games/rock-paper-scissors/rps.js';
 import { createSimulator } from './adapters/simulator.ts';
 import { createTwitchAdapter } from './adapters/twitch.ts';
@@ -148,7 +148,7 @@ const emptyCountdowns = (times) => `the countdown runs ${times} times because to
 
 /**
  * Trapdoors listens to YouTube chat only while joining is open, so a round costs what its join countdown costs.
- * @param {import('../games/trapdoors/game.js').Settings} settings
+ * @param {import('../games/trapdoors/game.ts').Settings} settings
  * @param {Quota} quota
  */
 function trapdoorsAllowance(settings, quota) {
@@ -183,7 +183,7 @@ function rpsAllowance(settings, quota) {
 
 /**
  * Build the whole app: game, chat adapters, HTTP server. Nothing listens until listen().
- * @param {{token?: string, seed?: number, settings?: Partial<import('../games/trapdoors/game.js').Settings>, settingsFile?: string, adapters?: import('./types.ts').ChatAdapter[],
+ * @param {{token?: string, seed?: number, settings?: Partial<import('../games/trapdoors/game.ts').Settings>, settingsFile?: string, adapters?: import('./types.ts').ChatAdapter[],
  *   twitch?: {auth: ReturnType<typeof createTwitchAuth>, adapter?: import('./types.ts').ChatAdapter}}} [options]
  *   settings are Trapdoors' starting values; settingsFile, when given, is where the dashboard's changes are kept.
  *   twitch.auth is the Connect Twitch sign-in; twitch.adapter is the chat adapter it switches on and off.
