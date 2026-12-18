@@ -3,7 +3,8 @@ name: Tests
 on:
   pull_request:
   push:
-    branches: [main]
+    # The branch that adds this file runs it too, until its pull request is open.
+    branches: [main, feat/typescript-tooling]
 
 permissions:
   contents: read
