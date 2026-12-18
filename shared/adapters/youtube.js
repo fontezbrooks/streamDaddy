@@ -1,4 +1,4 @@
-/** @import { ChatAdapter, ChatMessage } from './simulator.js' */
+/** @import { ChatAdapter, ChatMessage } from './simulator.ts' */
 import { readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 

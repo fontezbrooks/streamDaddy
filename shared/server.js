@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createGame, checkSettings, MIN_ROUND_MS, WINNER_PAUSE_MS, MAX_EMPTY_COUNTDOWNS } from '../games/trapdoors/game.js';
 import { createRps, checkSettings as checkRpsSettings, MAX_EMPTY_COUNTDOWNS as MAX_EMPTY_RPS_COUNTDOWNS, SIDES, MAX_REPLAYS, REPLAY_VOTE_MS, maxRounds } from '../games/rock-paper-scissors/rps.js';
-import { createSimulator } from './adapters/simulator.js';
+import { createSimulator } from './adapters/simulator.ts';
 import { createTwitchAdapter } from './adapters/twitch.js';
 import { createYouTubeAdapter, quotaHours, unitsFor, LAST_WAIT_SECONDS, DAILY_QUOTA_UNITS } from './adapters/youtube.js';
 import { createTwitchAuth, moveSavedSignIn, userSettingsDir } from './twitch-auth.js';
@@ -183,8 +183,8 @@ function rpsAllowance(settings, quota) {
 
 /**
  * Build the whole app: game, chat adapters, HTTP server. Nothing listens until listen().
- * @param {{token?: string, seed?: number, settings?: Partial<import('../games/trapdoors/game.js').Settings>, settingsFile?: string, adapters?: import('./adapters/simulator.js').ChatAdapter[],
- *   twitch?: {auth: ReturnType<typeof createTwitchAuth>, adapter?: import('./adapters/simulator.js').ChatAdapter}}} [options]
+ * @param {{token?: string, seed?: number, settings?: Partial<import('../games/trapdoors/game.js').Settings>, settingsFile?: string, adapters?: import('./types.ts').ChatAdapter[],
+ *   twitch?: {auth: ReturnType<typeof createTwitchAuth>, adapter?: import('./types.ts').ChatAdapter}}} [options]
  *   settings are Trapdoors' starting values; settingsFile, when given, is where the dashboard's changes are kept.
  *   twitch.auth is the Connect Twitch sign-in; twitch.adapter is the chat adapter it switches on and off.
  *   The youtube adapter among the adapters is told the stream's video id here: the saved one, then what is pasted on a page.

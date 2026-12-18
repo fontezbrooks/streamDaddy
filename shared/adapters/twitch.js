@@ -1,4 +1,4 @@
-/** @import { ChatAdapter, ChatMessage } from './simulator.js' */
+/** @import { ChatAdapter, ChatMessage } from './simulator.ts' */
 
 // Twitch's preferred way to read chat: EventSub over WebSocket with a user
 // access token that has the user:read:chat scope.
