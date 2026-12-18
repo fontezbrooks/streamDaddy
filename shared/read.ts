@@ -13,6 +13,9 @@ export function at(value: unknown, ...path: Path): unknown {
   return found;
 }
 
+/** What a table of ours has under a name from outside, or undefined. It never finds what every object has, such as `constructor`. */
+export const entryOf = <Entry>(table: Readonly<Record<string, Entry>>, name: string): Entry | undefined => (Object.hasOwn(table, name) ? table[name] : undefined);
+
 /** For a value that has to be there. Throws when it is not. */
 export function expected<Value>(value: Value, what: string): NonNullable<Value> {
   if (value === undefined || value === null) throw new Error(`Expected ${what}.`);

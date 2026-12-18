@@ -11,7 +11,7 @@ import { createTwitchAdapter } from './adapters/twitch.js';
 import { createYouTubeAdapter, quotaHours, unitsFor, LAST_WAIT_SECONDS, DAILY_QUOTA_UNITS } from './adapters/youtube.js';
 import { createTwitchAuth, moveSavedSignIn, userSettingsDir } from './twitch-auth.js';
 import { createPages } from './pages.js';
-import { isVideoId, parseYouTubeLink } from './youtube-link.js';
+import { isVideoId, parseYouTubeLink } from './youtube-link.ts';
 
 const HOST = '127.0.0.1';
 const DEFAULT_PORT = 4747;

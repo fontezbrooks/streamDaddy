@@ -40,7 +40,6 @@ const STILL_JAVASCRIPT = [
   'shared/ui/requests.js',
   'shared/ui/stream.js',
   'shared/ui/words.js',
-  'shared/youtube-link.js',
 ];
 
 /** Longer than the limit before there was one. They are split when they become TypeScript. */
