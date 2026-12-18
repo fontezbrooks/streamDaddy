@@ -34,9 +34,9 @@ test('a link to a channel holds no id, and the answer says so', () => {
     'https://www.youtube.com/@some.streamer/live', 'youtube.com/@name', 'https://youtube.com/channel/UCabcdefghijk/live',
     'youtube.com/c/Name/live', 'youtube.com/user/name', 'https://studio.youtube.com/channel/UCabc/livestreaming',
   ]) {
-    const { ok, error } = parseYouTubeLink(link);
-    assert.equal(ok, false, link);
-    assert.match(error, /channel.*does not say which stream.*Share/s, link);
+    const answer = parseYouTubeLink(link);
+    assert.equal(answer.ok, false, link);
+    assert.match(answer.error, /channel.*does not say which stream.*Share/s, link);
   }
 });
 
