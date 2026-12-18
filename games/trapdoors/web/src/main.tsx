@@ -8,7 +8,7 @@ import { GAMES } from '../../../../shared/ui/games';
 import { useLive, type PublicState } from '../../../../shared/ui/live';
 import { render } from '../../../../shared/ui/render';
 import { PLATFORM_NAMES } from '../../../../shared/ui/words.js';
-import { MIN_PLAYERS, phaseText, timerText } from './view.js';
+import { MIN_PLAYERS, phaseText, timerText } from './view.ts';
 
 interface Player {
   id: string;
