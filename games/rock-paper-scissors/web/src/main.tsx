@@ -11,7 +11,7 @@ import { Connections } from '../../../../shared/ui/Connections';
 import { post, useAction } from '../../../../shared/ui/control';
 import { GAMES } from '../../../../shared/ui/games';
 import { useLive } from '../../../../shared/ui/live';
-import { repeat } from '../../../../shared/ui/requests.js';
+import { repeat } from '../../../../shared/ui/requests.ts';
 import { render } from '../../../../shared/ui/render';
 import { Stage } from './Stage';
 import { CHATS, HANDS, STREAMER, type Hand, type Match, type Result, type ServerState, type Settings, type Side, type Split } from './live';
@@ -105,7 +105,7 @@ function Pick({ canPick }: { canPick: boolean }) {
   useEffect(() => {
     if (!canPick) return;
     let isStopped = false;
-    void post<{ picked: boolean }>('picked').then((answer) => {
+    void post('picked').then((answer) => {
       if (!isStopped && answer.data?.picked) setIsPicked(true);
     });
     return () => {
@@ -190,7 +190,7 @@ function SplitCard({ match }: { match: Match }) {
     if (!isShown) return;
     let isStopped = false;
     const stop = repeat(async () => {
-      const answer = await post<Split>('split');
+      const answer = await post('split');
       if (isStopped) return;
       setSplit(answer.data);
       setError(answer.error ?? '');

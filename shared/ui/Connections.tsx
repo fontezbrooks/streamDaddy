@@ -5,17 +5,11 @@ import { Button, Card, ErrorLine, Field, Hint, Part, Row, StatusLine, Warning } 
 import { useAction } from './control';
 import type { PublicState } from './live';
 import { twitchLine, youtubeLine } from './words.js';
-
-/** The sign-in code. It comes back from the Connect Twitch request, to this page only. */
-interface Code {
-  userCode: string;
-  verificationUri: string;
-  expiresAt: number;
-}
+import type { SignInCode } from '../types.ts';
 
 const timeOf = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
-function CodeSteps({ code }: { code: Code }) {
+function CodeSteps({ code }: { code: SignInCode }) {
   return (
     <ol className="ui-steps">
       <li>Open <a href={code.verificationUri} target="_blank" rel="noopener noreferrer">Twitch's sign-in page</a> and sign in as the streamer.</li>
@@ -28,7 +22,8 @@ function CodeSteps({ code }: { code: Code }) {
 function Twitch({ state }: { state: PublicState }) {
   const { twitch, chats } = state;
   const { act, error } = useAction();
-  const [code, setCode] = useState<Code | null>(null);
+  // It comes back from the Connect Twitch request, to this page only.
+  const [code, setCode] = useState<SignInCode | null>(null);
   const [isAsking, setIsAsking] = useState(false);
   const status = twitch?.status ?? 'unconfigured';
   const isPending = status === 'pending';
@@ -37,7 +32,7 @@ function Twitch({ state }: { state: PublicState }) {
 
   const connect = async () => {
     setIsAsking(true); // one request at a time
-    const { data } = await act<Code>('twitch-connect');
+    const { data } = await act('twitch-connect');
     if (data?.verificationUri.startsWith('https://')) setCode(data);
     setIsAsking(false);
   };
