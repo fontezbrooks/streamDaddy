@@ -15,7 +15,7 @@
     "test:pages": "node --test \"shared/test/pages/*.test.ts\"",
     "verify": "bun run check && bun run test && bun run build && bun run test:pages",
     "fake-twitch": "node shared/dev/fake-twitch.js",
-    "fake-youtube": "node shared/dev/fake-youtube.js",
+    "fake-youtube": "node shared/dev/fake-youtube.ts",
     "test-hidden-votes": "node shared/dev/hidden-votes.js"
   },
   "dependencies": {

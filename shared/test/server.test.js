@@ -10,7 +10,7 @@ import { startFakeTwitch } from '../dev/fake-twitch.js';
 import { createTwitchAuth } from '../twitch-auth.ts';
 import { createTwitchAdapter } from '../adapters/twitch.ts';
 import { createYouTubeAdapter, LAST_WAIT_SECONDS } from '../adapters/youtube.ts';
-import { startFakeYouTube, typingInto } from '../dev/fake-youtube.js';
+import { startFakeYouTube, typingInto } from '../dev/fake-youtube.ts';
 
 let app, base;
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
