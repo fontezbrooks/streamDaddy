@@ -25,8 +25,8 @@ export interface Common {
 }
 
 /**
- * A message of /events: the selected game's state and what is common. It needs no token, so it never carries a vote or
- * the streamer's pick before the reveal.
+ * A message of /events: the selected game's state and what is common. The selected game is the one that hears chat and is
+ * shown on stream. The message needs no token, so it never carries a vote or the streamer's pick before the reveal.
  */
 export type PublicState = ({ readonly game: 'trapdoors' } & TrapdoorsState & Common) | ({ readonly game: 'rps' } & RpsState & Common);
 
