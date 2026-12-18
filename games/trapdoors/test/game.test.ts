@@ -1,11 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { expected } from '../../../shared/read.ts';
 import { createRng } from '../../../shared/rng.ts';
+import type { ChatMessage } from '../../../shared/types.ts';
 import { createGame, planRound, sanitizeName, MIN_ROUND_MS, MAX_ROUND_MS, MAX_EMPTY_COUNTDOWNS } from '../game.ts';
+import type { Round, Winner } from '../types.ts';
 
-const chat = (userId, text = '!join', platform = 'twitch', displayName = userId) => ({ platform, userId, displayName, text });
+type Game = ReturnType<typeof createGame>;
+type Options = Parameters<typeof createGame>[0];
+/** The round and the winner, where there has to be one. */
+const roundOf = (game: Game): Round => expected(game.state.round, 'a round');
+const winnerOf = (game: Game): Winner => expected(game.state.winner, 'a winner');
 
-const gameWithPlayers = (count, options = {}) => {
+const chat = (userId: string, text = '!join', platform = 'twitch', displayName = userId): ChatMessage => ({ platform, userId, displayName, text });
+
+const gameWithPlayers = (count: number, options: Options = {}): Game => {
   const game = createGame({ seed: 42, ...options });
   game.openJoining();
   for (let i = 0; i < count; i++) game.handleChat(chat(`user${i}`));
@@ -16,7 +25,7 @@ const gameWithPlayers = (count, options = {}) => {
 
 test('same seed gives the same sequence, different seeds differ', () => {
   const a = createRng(7), b = createRng(7), c = createRng(8);
-  const take = (rng) => Array.from({ length: 5 }, () => rng());
+  const take = (rng: () => number): number[] => Array.from({ length: 5 }, () => rng());
   const seqA = take(a);
   assert.deepEqual(seqA, take(b));
   assert.notDeepEqual(seqA, take(c));
@@ -25,7 +34,7 @@ test('same seed gives the same sequence, different seeds differ', () => {
 
 // --- round engine ---
 
-const ids = (n) => Array.from({ length: n }, (_, i) => `p${i}`);
+const ids = (n: number): string[] => Array.from({ length: n }, (_, i) => `p${i}`);
 
 test('planRound is repeatable for a given seed', () => {
   assert.deepEqual(planRound(ids(12), createRng(99)), planRound(ids(12), createRng(99)));
@@ -48,7 +57,7 @@ test('planRound lasts 1 to 5 minutes and ends on the final drop', () => {
     assert.ok(plan.durationMs >= MIN_ROUND_MS && plan.durationMs <= MAX_ROUND_MS, `n=${n} ${plan.durationMs}`);
     const times = plan.events.map((e) => e.at);
     assert.deepEqual(times, [...times].sort((x, y) => x - y));
-    const last = plan.events.at(-1);
+    const last = expected(plan.events.at(-1), 'a last event');
     assert.equal(last.type, 'drop');
     assert.equal(last.at, plan.durationMs);
   }
@@ -56,7 +65,7 @@ test('planRound lasts 1 to 5 minutes and ends on the final drop', () => {
 
 test('planRound never wobbles or drops a player who is already out', () => {
   const plan = planRound(ids(20), createRng(5));
-  const out = new Set();
+  const out = new Set<string>();
   for (const event of plan.events) {
     assert.ok(!out.has(event.playerId), `${event.playerId} acted after dropping`);
     if (event.type === 'drop') out.add(event.playerId);
@@ -151,24 +160,24 @@ test('ticking plays the round to one winner', () => {
   assert.equal(game.state.phase, 'running');
   assert.equal(game.state.winner, null);
 
-  game.tick(1000 + game.state.round.durationMs / 2);
+  game.tick(1000 + roundOf(game).durationMs / 2);
   assert.equal(game.state.phase, 'running');
   const midway = game.state.players.filter((p) => p.out).length;
   assert.ok(midway < 5);
 
-  game.tick(1000 + game.state.round.durationMs);
+  game.tick(1000 + roundOf(game).durationMs);
   assert.equal(game.state.phase, 'finished');
   assert.equal(game.state.players.filter((p) => !p.out).length, 1);
-  assert.equal(game.state.winner.id, game.state.players.find((p) => !p.out).id);
+  assert.equal(winnerOf(game).id, game.state.players.find((p) => !p.out)?.id);
   assert.deepEqual(game.state.lastWinner, game.state.winner);
 });
 
 test('the same seed and players give the same winner', () => {
-  const play = () => {
+  const play = (): string => {
     const game = gameWithPlayers(10);
     game.startRound(0);
     game.tick(MAX_ROUND_MS);
-    return game.state.winner.id;
+    return winnerOf(game).id;
   };
   assert.equal(play(), play());
 });
@@ -177,7 +186,7 @@ test('the public state never reveals drops that have not happened yet', () => {
   const game = gameWithPlayers(6);
   game.startRound(0);
   const json = JSON.stringify(game.state);
-  assert.equal(game.state.round.feed.length, 0);
+  assert.equal(roundOf(game).feed.length, 0);
   assert.ok(!json.includes('winnerId') && !json.includes('"events"'));
 });
 
@@ -220,7 +229,7 @@ test('listeners are told about every change', () => {
 // --- timed rounds, the player limit, auto rounds, settings ---
 
 const SECOND = 1000;
-const join = (game, count, now = 0, from = 0) => { for (let i = from; i < from + count; i++) game.handleChat(chat(`user${i}`), now); };
+const join = (game: Game, count: number, now = 0, from = 0): void => { for (let i = from; i < from + count; i++) game.handleChat(chat(`user${i}`), now); };
 
 test('nothing counts down before the streamer opens the round', () => {
   const game = createGame({ seed: 1 });
@@ -238,7 +247,7 @@ test('opening the round starts a 60 second countdown that starts the round by it
   assert.equal(game.state.phase, 'joining');
   game.tick(61_000);
   assert.equal(game.state.phase, 'running');
-  assert.equal(game.state.round.startedAt, 61_000);
+  assert.equal(roundOf(game).startedAt, 61_000);
   assert.equal(game.state.joinEndsAt, null);
 });
 
@@ -255,7 +264,7 @@ test('reaching the player limit starts the round at once', () => {
   assert.equal(game.state.phase, 'joining');
   join(game, 1, 5000, 2);
   assert.equal(game.state.phase, 'running');
-  assert.equal(game.state.round.startedAt, 5000);
+  assert.equal(roundOf(game).startedAt, 5000);
   assert.equal(game.handleChat(chat('late'), 5001), false);
   assert.equal(game.state.players.length, 3);
 });
@@ -285,7 +294,7 @@ test('with fewer than 2 players the countdown restarts and joining stays open', 
 
 const MINUTE = 60_000;
 /** Lets `count` one-minute countdowns end, starting at `from`, and returns the time afterwards. */
-const emptyCountdowns = (game, count, from = 0) => {
+const emptyCountdowns = (game: Game, count: number, from = 0): number => {
   for (let i = 1; i <= count; i++) game.tick(from + i * MINUTE);
   return from + count * MINUTE;
 };
@@ -370,7 +379,7 @@ test('End round during the countdown stops it', () => {
   assert.equal(game.state.phase, 'idle');
 });
 
-const finishedAutoGame = (options = {}) => {
+const finishedAutoGame = (options: Options = {}): Game => {
   const game = createGame({ seed: 1, auto: true, ...options });
   game.openJoining(0);
   join(game, 2);
@@ -426,19 +435,19 @@ test('switching auto on or off after a round takes effect at once', () => {
 });
 
 test('round length: 30 s plus 3 s a player, at least a minute, never past the configured length', () => {
-  const seconds = (count, maxMs) => planRound(ids(count), createRng(1), maxMs).durationMs / SECOND;
+  const seconds = (count: number, maxMs?: number): number => planRound(ids(count), createRng(1), maxMs).durationMs / SECOND;
   assert.deepEqual([2, 10, 50, 100, 500].map((n) => seconds(n)), [60, 60, 180, 300, 300]);
   assert.equal(seconds(50, 120_000), 120);
   assert.equal(seconds(2, 20_000), 20);
 });
 
 test('a round never runs past its configured length and always has a winner by then', () => {
-  for (const [roundSeconds, count] of [[300, 200], [20, 5], [10, 40]]) {
+  for (const [roundSeconds, count] of [[300, 200], [20, 5], [10, 40]] as const) {
     const game = createGame({ seed: 7, maxPlayers: 0, roundSeconds });
     game.openJoining(0);
     join(game, count);
     game.startRound(1000);
-    assert.ok(game.state.round.durationMs <= roundSeconds * SECOND);
+    assert.ok(roundOf(game).durationMs <= roundSeconds * SECOND);
     game.tick(1000 + roundSeconds * SECOND - 1);
     game.tick(1000 + roundSeconds * SECOND);
     assert.equal(game.state.phase, 'finished', `${count} players, ${roundSeconds} s`);
@@ -478,5 +487,5 @@ test('lowering the player limit to the number already in starts the round at onc
   join(game, 5);
   game.setSettings({ maxPlayers: 4 }, 9000);
   assert.equal(game.state.phase, 'running');
-  assert.equal(game.state.round.startedAt, 9000);
+  assert.equal(roundOf(game).startedAt, 9000);
 });
