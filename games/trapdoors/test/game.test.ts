@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { expected } from '../../../shared/read.ts';
 import { createRng } from '../../../shared/rng.ts';
 import type { ChatMessage } from '../../../shared/types.ts';
-import { createGame, planRound, sanitizeName, MIN_ROUND_MS, MAX_ROUND_MS, MAX_EMPTY_COUNTDOWNS } from '../game.ts';
+import { createGame, planRound, sanitizeName, MIN_ROUND_MS, MAX_ROUND_MS } from '../game.ts';
 import type { Round, Winner } from '../types.ts';
 
 type Game = ReturnType<typeof createGame>;
@@ -183,11 +183,32 @@ test('the same seed and players give the same winner', () => {
 });
 
 test('the public state never reveals drops that have not happened yet', () => {
+  const startedAt = 5000;
   const game = gameWithPlayers(6);
-  game.startRound(0);
-  const json = JSON.stringify(game.state);
-  assert.equal(roundOf(game).feed.length, 0);
-  assert.ok(!json.includes('winnerId') && !json.includes('"events"'));
+  game.startRound(startedAt);
+  const { events } = planRound(game.state.players.map((player) => player.id), createRng(roundOf(game).seed));
+  const reveals = (): object => ({
+    feed: roundOf(game).feed.map(({ type, playerId }) => ({ type, playerId })),
+    out: game.state.players.filter((player) => player.out).length,
+    hasWinner: game.state.winner !== null,
+  });
+  const happened = (count: number): object => {
+    const past = events.slice(0, count);
+    return {
+      feed: past.map(({ type, playerId }) => ({ type, playerId })),
+      out: past.filter((event) => event.type === 'drop').length,
+      hasWinner: count === events.length,
+    };
+  };
+
+  for (const [before, { at }] of events.entries()) {
+    game.tick(startedAt + at - 1);
+    assert.deepEqual(reveals(), happened(before), `one millisecond before ${at}`);
+    assert.doesNotMatch(JSON.stringify(game.state), /"(winnerId|events)"/);
+    game.tick(startedAt + at);
+    assert.deepEqual(reveals(), happened(before + 1), `at ${at}`);
+  }
+  assert.equal(game.state.phase, 'finished');
 });
 
 test('end round during play stops it with no winner and keeps the last winner', () => {
@@ -298,10 +319,6 @@ const emptyCountdowns = (game: Game, count: number, from = 0): number => {
   for (let i = 1; i <= count; i++) game.tick(from + i * MINUTE);
   return from + count * MINUTE;
 };
-
-test('the number of tries before joining closes is 5', () => {
-  assert.equal(MAX_EMPTY_COUNTDOWNS, 5);
-});
 
 test('after 4 countdowns with too few players joining is still open', () => {
   const game = createGame({ seed: 1, auto: true });

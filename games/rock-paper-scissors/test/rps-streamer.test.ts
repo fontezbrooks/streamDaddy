@@ -1,48 +1,14 @@
 // Rock paper scissors, one chat against the streamer.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createRps, STREAMER, DEFAULT_SETTINGS, MAX_EMPTY_COUNTDOWNS, REVEAL_MS, REPLAY_VOTE_MS, WINNER_PAUSE_MS } from '../rps.ts';
-import { expected, textAt } from '../../../shared/read.ts';
-import type { ChatMessage } from '../../../shared/types.ts';
-import type { Result } from '../types.ts';
-
-const T0 = 1_000_000;
-const JOIN_MS = DEFAULT_SETTINGS.joinSeconds * 1000;
-const VOTE_MS = DEFAULT_SETTINGS.voteSeconds * 1000;
-const GRACE_MS = DEFAULT_SETTINGS.graceSeconds * 1000;
-const HAND_WORDS = /rock|paper|scissors/i;
-
-type Game = ReturnType<typeof createRps>;
-type Options = Parameters<typeof createRps>[0];
-
-/** What a test needs to be there: the result, the notice and the reason of a refusal. */
-const resultOf = (game: Game): Result => expected(game.state.result, 'a result');
-const noticeOf = (game: Game): string => expected(game.state.notice, 'a notice');
-const errorOf = (answer: unknown): string => expected(textAt(answer, 'error'), 'a reason');
-
-const chat = (userId: string, text: string, platform = 'twitch'): ChatMessage => ({ platform, userId, displayName: userId, text });
-
-/** A match in its vote, with one joined player on each side. `at` is the time the vote opened. */
-const inVote = (options: Options = {}): { game: Game; at: number } => {
-  const game = createRps({ seed: 1, ...options });
-  game.openJoining(T0);
-  game.handleChat(chat('tess', '!join', 'twitch'), T0);
-  game.handleChat(chat('yuri', '!join', 'youtube'), T0);
-  game.tick(T0 + JOIN_MS);
-  return { game, at: T0 + JOIN_MS };
-};
-
-/** Runs the clock from the open vote to the reveal. Returns the time of the reveal. */
-const toReveal = (game: Game, at: number, voteMs = VOTE_MS): number => {
-  game.tick(at + voteMs);
-  game.tick(at + voteMs + GRACE_MS);
-  return at + voteMs + GRACE_MS;
-};
+import { createRps, STREAMER, MAX_EMPTY_COUNTDOWNS, REVEAL_MS, REPLAY_VOTE_MS, WINNER_PAUSE_MS } from '../rps.ts';
+import { expected } from '../../../shared/read.ts';
+import { chat, errorOf, GRACE_MS, HAND_WORDS, inVote, JOIN_MS, noticeOf, resultOf, T0, toReveal, VOTE_MS, type RpsGame, type RpsOptions } from '../../../shared/test/helpers.ts';
 
 // --- chat against the streamer ---
 
 /** A match of one chat against the streamer, in its vote, with one joined player. */
-const againstStreamer = (options: Options = {}, lone = 'twitch'): { game: Game; at: number } => {
+const againstStreamer = (options: RpsOptions = {}, lone = 'twitch'): { game: RpsGame; at: number } => {
   const game = createRps({ seed: 1, ...options });
   game.openJoining(T0, lone);
   game.handleChat(chat('tess', '!join', lone), T0);

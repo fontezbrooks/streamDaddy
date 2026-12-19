@@ -1,55 +1,64 @@
 // Everything here runs against dev/fake-twitch.ts, a local stand-in. Nothing talks to the real Twitch.
-import { test, before, after, beforeEach } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startFakeTwitch, type FakeTwitch } from '../dev/fake-twitch.ts';
-import { createTwitchAuth, type TwitchAuth, type TwitchAuthConfig, type TwitchAuthDeps } from '../twitch-auth.ts';
+import { startFakeTwitch } from '../dev/fake-twitch.ts';
+import { createTwitchAuth, moveSavedSignIn, userSettingsDir, type TwitchAuth, type TwitchAuthConfig, type TwitchAuthDeps } from '../twitch-auth.ts';
 import { createTwitchAdapter } from '../adapters/twitch.ts';
 import { at, expected, isObject, messageOf, textAt } from '../read.ts';
+import { tick, until } from './helpers.ts';
 import type { ChatStatus, Fetch, SignInCode } from '../types.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const tick = (ms = 5): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-const until = async (check: () => boolean, what = 'condition'): Promise<void> => {
-  for (let i = 0; i < 400; i++) { if (check()) return; await tick(); }
-  assert.fail(`timed out waiting for ${what}`);
+
+/** A stand-in for Twitch, an empty folder and a clock, for one test. `make` makes the sign-in; made again, it is the one after a restart. */
+const twitchFor = async (t: TestContext) => {
+  const fake = await startFakeTwitch({ interval: 0 });
+  const dir = mkdtempSync(join(tmpdir(), 'streamdaddy-'));
+  const tokenFile = join(dir, 'tokens.json');
+  let clock = Date.now();
+  let made: readonly TwitchAuth[] = [];
+  // A sign-in that waits for the streamer asks again and again. One that is left waiting would keep a failed test from ending.
+  t.after(async () => {
+    for (const auth of made) await auth.disconnect();
+    fake.close();
+  });
+  let asked = 0, sleeps = 0, slept = Promise.resolve();
+  const fetch: Fetch = (url, options) => { asked += 1; return fake.fetch(url, options); };
+  const sleep = (): Promise<void> => { sleeps += 1; slept = tick(); return slept; };
+  const make = (config: Partial<TwitchAuthConfig> = {}, deps: TwitchAuthDeps = {}): TwitchAuth => {
+    const auth = createTwitchAuth({ clientId: fake.clientId, tokenFile, ...config }, { fetch, sleep, now: () => clock, ...deps });
+    made = [...made, auth];
+    return auth;
+  };
+  /** Everything in the saved file. The two tokens have to be there. */
+  const saved = () => {
+    const file: unknown = JSON.parse(readFileSync(tokenFile, 'utf8'));
+    if (!isObject(file)) throw new Error('Expected an object in the saved file.');
+    const [accessToken, refreshToken] = [expected(textAt(file, 'accessToken'), 'an access token'), expected(textAt(file, 'refreshToken'), 'a refresh token')];
+    return { ...file, accessToken, refreshToken, clientId: file.clientId, login: file.login };
+  };
+  const connectAndApprove = async (auth: TwitchAuth): Promise<SignInCode | undefined> => {
+    const started = await auth.connect();
+    assert.equal(started.ok, true);
+    fake.approve();
+    await until(() => auth.state.status === 'connected', 'connected');
+    return started.data;
+  };
+  /** The sign-in no longer waits: its last sleep is over, and it neither asked Twitch nor went to sleep again. */
+  const hasStopped = async (): Promise<void> => {
+    const before = [asked, sleeps];
+    await slept;
+    await tick();
+    assert.deepEqual([asked, sleeps], before, 'Twitch is not asked again');
+  };
+  return { fake, dir, tokenFile, make, saved, connectAndApprove, hasStopped, pass: (ms: number): void => { clock += ms; } };
 };
 
-let fake: FakeTwitch, dir: string, tokenFile: string, clock: number;
-before(async () => { fake = await startFakeTwitch({ interval: 0 }); });
-after(() => fake.close());
-beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'streamdaddy-'));
-  tokenFile = join(dir, 'tokens.json');
-  clock = Date.now();
-  fake.down = false;
-  fake.requests.length = 0;
-  fake.devices.clear();
-  fake.revokeAll();
-});
-
-const make = (config: Partial<TwitchAuthConfig> = {}, deps: TwitchAuthDeps = {}): TwitchAuth => createTwitchAuth(
-  { clientId: fake.clientId, tokenFile, ...config },
-  { fetch: fake.fetch, sleep: () => tick(), now: () => clock, ...deps },
-);
-/** Everything in the saved file. The two tokens have to be there. */
-const saved = () => {
-  const file: unknown = JSON.parse(readFileSync(tokenFile, 'utf8'));
-  if (!isObject(file)) throw new Error('Expected an object in the saved file.');
-  const [accessToken, refreshToken] = [expected(textAt(file, 'accessToken'), 'an access token'), expected(textAt(file, 'refreshToken'), 'a refresh token')];
-  return { ...file, accessToken, refreshToken, clientId: file.clientId, login: file.login };
-};
-const connectAndApprove = async (auth: TwitchAuth): Promise<SignInCode | undefined> => {
-  const started = await auth.connect();
-  assert.equal(started.ok, true);
-  fake.approve();
-  await until(() => auth.state.status === 'connected', 'connected');
-  return started.data;
-};
-
-test('with no client ID the button says what is missing and nothing is sent', async () => {
+test('with no client ID the button says what is missing and nothing is sent', async (t) => {
+  const { fake, make } = await twitchFor(t);
   const auth = make({ clientId: '' });
   assert.equal(auth.state.status, 'unconfigured');
   assert.match(auth.state.message, /TWITCH_CLIENT_ID/);
@@ -59,7 +68,8 @@ test('with no client ID the button says what is missing and nothing is sent', as
   assert.equal(fake.requests.length, 0);
 });
 
-test('TWITCH_ACCESS_TOKEN wins: the button is off and explains why', async () => {
+test('TWITCH_ACCESS_TOKEN wins: the button is off and explains why', async (t) => {
+  const { fake, make } = await twitchFor(t);
   const auth = make({ manualToken: 'MANUAL' });
   assert.equal(auth.state.status, 'manual');
   assert.match(auth.state.message, /TWITCH_ACCESS_TOKEN/);
@@ -67,7 +77,8 @@ test('TWITCH_ACCESS_TOKEN wins: the button is off and explains why', async () =>
   assert.equal(fake.requests.length, 0);
 });
 
-test('connect asks Twitch for a code with only the chat scope, then waits', async () => {
+test('connect asks Twitch for a code with only the chat scope, then waits', async (t) => {
+  const { fake, make } = await twitchFor(t);
   const auth = make();
   const result = await auth.connect();
   assert.equal(result.ok, true);
@@ -84,7 +95,8 @@ test('connect asks Twitch for a code with only the chat scope, then waits', asyn
   await auth.disconnect();
 });
 
-test('after approval the tokens are saved in one private file and never appear in the state', async () => {
+test('after approval the tokens are saved in one private file and never appear in the state', async (t) => {
+  const { fake, dir, tokenFile, make, saved, connectAndApprove } = await twitchFor(t);
   const auth = make();
   await connectAndApprove(auth);
   const file = saved();
@@ -102,7 +114,8 @@ test('after approval the tokens are saved in one private file and never appear i
   assert.equal(poll.params.client_secret, undefined);
 });
 
-test('a refused sign-in says so in plain words', async () => {
+test('a refused sign-in says so in plain words', async (t) => {
+  const { fake, tokenFile, make } = await twitchFor(t);
   const auth = make();
   await auth.connect();
   fake.deny();
@@ -111,7 +124,8 @@ test('a refused sign-in says so in plain words', async () => {
   assert.equal(existsSync(tokenFile), false);
 });
 
-test('a code that Twitch no longer accepts says it ran out', async () => {
+test('a code that Twitch no longer accepts says it ran out', async (t) => {
+  const { fake, make } = await twitchFor(t);
   const auth = make();
   await auth.connect();
   fake.expireCode();
@@ -119,29 +133,30 @@ test('a code that Twitch no longer accepts says it ran out', async () => {
   assert.match(auth.state.message, /code ran out/i);
 });
 
-test('a code that passes its time limit stops being polled', async () => {
+test('a code that passes its time limit stops being polled', async (t) => {
+  const { make, hasStopped, pass } = await twitchFor(t);
   const auth = make();
   await auth.connect();
-  clock += 31 * 60 * 1000;
+  pass(31 * 60 * 1000);
   await until(() => auth.state.status === 'idle', 'idle');
   assert.match(auth.state.message, /code ran out/i);
-  const polls = fake.requests.length;
-  await tick(30);
-  assert.equal(fake.requests.length, polls);
+  await hasStopped();
 });
 
-test('cancel stops the waiting', async () => {
+test('cancel stops the waiting', async (t) => {
+  const { fake, tokenFile, make, hasStopped } = await twitchFor(t);
   const auth = make();
   await auth.connect();
   await auth.disconnect();
   assert.equal(auth.state.status, 'idle');
   fake.approve();
-  await tick(30);
+  await hasStopped();
   assert.equal(auth.state.status, 'idle');
   assert.equal(existsSync(tokenFile), false);
 });
 
-test('no network when connecting gives a plain message', async () => {
+test('no network when connecting gives a plain message', async (t) => {
+  const { make } = await twitchFor(t);
   const auth = make({}, { fetch: async () => { throw new TypeError('fetch failed'); } });
   const result = await auth.connect();
   assert.equal(result.ok, false);
@@ -149,13 +164,15 @@ test('no network when connecting gives a plain message', async () => {
   assert.equal(auth.state.status, 'idle');
 });
 
-test('a wrong client ID gives a plain message', async () => {
+test('a wrong client ID gives a plain message', async (t) => {
+  const { make } = await twitchFor(t);
   const result = await make({ clientId: 'someone-else' }).connect();
   assert.equal(result.ok, false);
   assert.match(result.error, /TWITCH_CLIENT_ID/);
 });
 
-test('a network failure while waiting is ridden out', async () => {
+test('a network failure while waiting is ridden out', async (t) => {
+  const { fake, make } = await twitchFor(t);
   const auth = make();
   await auth.connect();
   fake.down = true;
@@ -167,7 +184,8 @@ test('a network failure while waiting is ridden out', async () => {
   assert.equal(auth.state.message, '');
 });
 
-test('refresh saves the new refresh token before the new access token is used', async () => {
+test('refresh saves the new refresh token before the new access token is used', async (t) => {
+  const { fake, make, saved, connectAndApprove } = await twitchFor(t);
   const usedBeforeSaved: string[] = [];
   const watchingFetch: Fetch = (url, init) => {
     const token = (init?.headers?.Authorization ?? '').replace(/^(OAuth|Bearer) /, '');
@@ -198,7 +216,8 @@ test('refresh saves the new refresh token before the new access token is used', 
   await until(() => saved().login === 'fakestreamer', 'the login in the saved file');
 });
 
-test('two refreshes at once spend the one-time refresh token only once', async () => {
+test('two refreshes at once spend the one-time refresh token only once', async (t) => {
+  const { fake, make, connectAndApprove } = await twitchFor(t);
   const auth = make();
   await connectAndApprove(auth);
   await Promise.all([auth.tokens.refresh(), auth.tokens.refresh(), auth.tokens.refresh()]);
@@ -206,7 +225,8 @@ test('two refreshes at once spend the one-time refresh token only once', async (
   assert.equal(auth.state.status, 'connected');
 });
 
-test('the saved sign-in is picked up after a restart', async () => {
+test('the saved sign-in is picked up after a restart', async (t) => {
+  const { make, saved, connectAndApprove } = await twitchFor(t);
   await connectAndApprove(make());
   const again = make();
   assert.equal(again.state.status, 'idle');
@@ -215,7 +235,8 @@ test('the saved sign-in is picked up after a restart', async () => {
   assert.equal(again.tokens.get(), saved().accessToken);
 });
 
-test('a saved sign-in from another client ID is ignored', async () => {
+test('a saved sign-in from another client ID is ignored', async (t) => {
+  const { make, connectAndApprove } = await twitchFor(t);
   await connectAndApprove(make());
   const other = make({ clientId: 'another-app' });
   await other.load();
@@ -223,7 +244,8 @@ test('a saved sign-in from another client ID is ignored', async () => {
   assert.equal(other.tokens.get(), null);
 });
 
-test('a damaged token file is reported, not crashed on', async () => {
+test('a damaged token file is reported, not crashed on', async (t) => {
+  const { tokenFile, make } = await twitchFor(t);
   writeFileSync(tokenFile, '{not json');
   const auth = make();
   await auth.load();
@@ -231,7 +253,8 @@ test('a damaged token file is reported, not crashed on', async () => {
   assert.match(auth.state.message, /could not be read/i);
 });
 
-test('a revoked sign-in asks to connect again and deletes the file', async () => {
+test('a revoked sign-in asks to connect again and deletes the file', async (t) => {
+  const { fake, tokenFile, make, saved, connectAndApprove } = await twitchFor(t);
   const auth = make();
   await connectAndApprove(auth);
   const old = saved();
@@ -244,18 +267,20 @@ test('a revoked sign-in asks to connect again and deletes the file', async () =>
   assert.equal(auth.tokens.get(), null);
 });
 
-test('a sign-in unused for 30 days says it ran out and asks to connect again', async () => {
+test('a sign-in unused for 30 days says it ran out and asks to connect again', async (t) => {
+  const { fake, tokenFile, make, connectAndApprove, pass } = await twitchFor(t);
   const auth = make();
   await connectAndApprove(auth);
   fake.revokeAll(); // what Twitch does to a Public app's refresh token after 30 days
-  clock += 31 * DAY_MS;
+  pass(31 * DAY_MS);
   await assert.rejects(auth.tokens.refresh(), { fatal: true });
   assert.match(auth.state.message, /30 days/);
   assert.match(auth.state.message, /Connect Twitch/);
   assert.equal(existsSync(tokenFile), false);
 });
 
-test('a network failure during refresh keeps the sign-in', async () => {
+test('a network failure during refresh keeps the sign-in', async (t) => {
+  const { fake, make, saved, connectAndApprove } = await twitchFor(t);
   const auth = make();
   await connectAndApprove(auth);
   const before = saved();
@@ -268,7 +293,8 @@ test('a network failure during refresh keeps the sign-in', async () => {
   assert.notEqual(saved().refreshToken, before.refreshToken);
 });
 
-test('disconnect revokes the token at Twitch, deletes the file and stops', async () => {
+test('disconnect revokes the token at Twitch, deletes the file and stops', async (t) => {
+  const { fake, tokenFile, make, saved, connectAndApprove } = await twitchFor(t);
   const auth = make();
   await connectAndApprove(auth);
   const { accessToken } = saved();
@@ -280,7 +306,8 @@ test('disconnect revokes the token at Twitch, deletes the file and stops', async
   assert.equal(fake.accessTokens.has(accessToken), false);
 });
 
-test('when the file cannot be written the sign-in still works and the streamer is told', async () => {
+test('when the file cannot be written the sign-in still works and the streamer is told', async (t) => {
+  const { dir, make, connectAndApprove } = await twitchFor(t);
   rmSync(dir, { recursive: true });
   const auth = make();
   await connectAndApprove(auth);
@@ -290,8 +317,7 @@ test('when the file cannot be written the sign-in still works and the streamer i
 
 // --- the saved sign-in lives in the user's own settings folder ---
 
-test('the settings folder is the right one for each operating system', async () => {
-  const { userSettingsDir } = await import('../twitch-auth.ts');
+test('the settings folder is the right one for each operating system', () => {
   assert.equal(userSettingsDir({ platform: 'darwin', env: {}, home: '/Users/sam' }), '/Users/sam/Library/Application Support/streamDaddy');
   assert.equal(userSettingsDir({ platform: 'win32', env: { APPDATA: 'C:\\Users\\sam\\AppData\\Roaming' }, home: 'C:\\Users\\sam' }), join('C:\\Users\\sam\\AppData\\Roaming', 'streamDaddy'));
   assert.equal(userSettingsDir({ platform: 'win32', env: {}, home: '/home/sam' }), join('/home/sam', 'AppData', 'Roaming', 'streamDaddy'));
@@ -299,8 +325,8 @@ test('the settings folder is the right one for each operating system', async () 
   assert.equal(userSettingsDir({ platform: 'linux', env: {}, home: '/home/sam' }), '/home/sam/.config/streamDaddy');
 });
 
-test('an existing sign-in is carried over to the new place, private, and still signs in', async () => {
-  const { moveSavedSignIn } = await import('../twitch-auth.ts');
+test('an existing sign-in is carried over to the new place, private, and still signs in', async (t) => {
+  const { dir, tokenFile, make, connectAndApprove } = await twitchFor(t);
   const auth = make();
   await connectAndApprove(auth);
   const before = readFileSync(tokenFile, 'utf8');
@@ -320,8 +346,8 @@ test('an existing sign-in is carried over to the new place, private, and still s
   assert.equal(again.state.status, 'connected');
 });
 
-test('moving the sign-in never overwrites one already in the new place', async () => {
-  const { moveSavedSignIn } = await import('../twitch-auth.ts');
+test('moving the sign-in never overwrites one already in the new place', async (t) => {
+  const { dir, tokenFile } = await twitchFor(t);
   const newFile = join(dir, 'new', 'twitch-tokens.json');
   await moveSavedSignIn(tokenFile, newFile); // nothing to move: the folder is made, no file appears
   assert.equal(existsSync(newFile), false);
@@ -332,8 +358,8 @@ test('moving the sign-in never overwrites one already in the new place', async (
   assert.equal(readFileSync(tokenFile, 'utf8'), 'OLDER');
 });
 
-test('if the new place cannot be written the sign-in stays where it was and keeps working', async () => {
-  const { moveSavedSignIn } = await import('../twitch-auth.ts');
+test('if the new place cannot be written the sign-in stays where it was and keeps working', async (t) => {
+  const { dir, tokenFile } = await twitchFor(t);
   writeFileSync(tokenFile, 'KEEP');
   writeFileSync(join(dir, 'blocker'), ''); // a file where the folder should go
   assert.equal(await moveSavedSignIn(tokenFile, join(dir, 'blocker', 'twitch-tokens.json')), tokenFile);

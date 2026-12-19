@@ -2,51 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRps, checkSettings, DEFAULT_SETTINGS, REVEAL_MS, REPLAY_VOTE_MS } from '../rps.ts';
-import { expected, textAt } from '../../../shared/read.ts';
-import type { ChatMessage } from '../../../shared/types.ts';
+import { expected } from '../../../shared/read.ts';
+import { chat, errorOf, inVote, JOIN_MS, noticeOf, playRound, resultOf, T0, toReveal, VOTE_MS, type Line, type RpsGame } from '../../../shared/test/helpers.ts';
 import type { Hand, Result, RpsState } from '../types.ts';
 
-const T0 = 1_000_000;
-const JOIN_MS = DEFAULT_SETTINGS.joinSeconds * 1000;
-const VOTE_MS = DEFAULT_SETTINGS.voteSeconds * 1000;
-const GRACE_MS = DEFAULT_SETTINGS.graceSeconds * 1000;
-
-type Game = ReturnType<typeof createRps>;
-type Options = Parameters<typeof createRps>[0];
-/** What someone types in a round. */
-type Line = readonly [userId: string, text: string, platform?: string];
-
-/** What a test needs to be there: the result, the notice, the end of the stage and the reason of a refusal. */
-const resultOf = (game: Game): Result => expected(game.state.result, 'a result');
-const noticeOf = (game: Game): string => expected(game.state.notice, 'a notice');
-const endOf = (game: Game): number => expected(game.state.endsAt, 'an end of the stage');
-const errorOf = (answer: unknown): string => expected(textAt(answer, 'error'), 'a reason');
-
-const chat = (userId: string, text: string, platform = 'twitch'): ChatMessage => ({ platform, userId, displayName: userId, text });
-
-/** A match in its vote, with one joined player on each side. `at` is the time the vote opened. */
-const inVote = (options: Options = {}): { game: Game; at: number } => {
-  const game = createRps({ seed: 1, ...options });
-  game.openJoining(T0);
-  game.handleChat(chat('tess', '!join', 'twitch'), T0);
-  game.handleChat(chat('yuri', '!join', 'youtube'), T0);
-  game.tick(T0 + JOIN_MS);
-  return { game, at: T0 + JOIN_MS };
-};
-
-/** Runs the clock from the open vote to the reveal. Returns the time of the reveal. */
-const toReveal = (game: Game, at: number, voteMs = VOTE_MS): number => {
-  game.tick(at + voteMs);
-  game.tick(at + voteMs + GRACE_MS);
-  return at + voteMs + GRACE_MS;
-};
-
-const playRound = (votes: readonly Line[], options?: Options): { game: Game; revealedAt: number } => {
-  const { game, at } = inVote(options);
-  for (const [userId, text, platform] of votes) game.handleChat(chat(userId, text, platform), at + 1000);
-  const revealedAt = toReveal(game, at);
-  return { game, revealedAt };
-};
+const endOf = (game: RpsGame): number => expected(game.state.endsAt, 'an end of the stage');
 
 // --- points to win, the score and the length of a match ---
 
@@ -54,7 +14,7 @@ const playRound = (votes: readonly Line[], options?: Options): { game: Game; rev
  * Plays one vote from the open vote to the end of the reveal. `twitch` and `youtube` are hands, or null for no vote.
  * Returns the time the next stage began.
  */
-const playVote = (game: Game, at: number, twitch: Hand | null, youtube: Hand | null): number => {
+const playVote = (game: RpsGame, at: number, twitch: Hand | null, youtube: Hand | null): number => {
   if (twitch) game.handleChat(chat('tess', `!${twitch}`, 'twitch'), at + 1000);
   if (youtube) game.handleChat(chat('yuri', `!${youtube}`, 'youtube'), at + 1000);
   const lockAt = endOf(game);
@@ -67,7 +27,7 @@ const playVote = (game: Game, at: number, twitch: Hand | null, youtube: Hand | n
 type Hands = readonly [twitch: Hand | null, youtube: Hand | null];
 const WIN: Hands = ['rock', 'scissors'], LOSS: Hands = ['rock', 'paper'], DRAW: Hands = ['rock', 'rock'], VOID: Hands = [null, null];
 /** Plays these votes one after the other and returns the score, the round and the phase after each. */
-const playAll = (game: Game, at: number, votes: readonly Hands[]) => votes.map((hands) => {
+const playAll = (game: RpsGame, at: number, votes: readonly Hands[]) => votes.map((hands) => {
   at = playVote(game, at, ...hands);
   const { score, round, phase } = game.state;
   return [score.twitch, score.youtube, round, phase];
@@ -244,7 +204,7 @@ test('the clutch pick\'s name is cleaned like every name', () => {
 // --- the streak ---
 
 /** Plays a match of one vote from any point between matches. */
-const playMatch = (game: Game, hands: Hands, lone?: string): RpsState['streak'] => {
+const playMatch = (game: RpsGame, hands: Hands, lone?: string): RpsState['streak'] => {
   game.openJoining(T0, lone);
   game.handleChat(chat('tess', '!join', 'twitch'), T0);
   game.handleChat(chat('yuri', '!join', 'youtube'), T0);

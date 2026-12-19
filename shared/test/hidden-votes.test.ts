@@ -9,6 +9,7 @@ import { startFakeTwitch, type FakeTerm, type FakeTwitch } from '../dev/fake-twi
 import { userSettingsDir } from '../twitch-auth.ts';
 import { runTest, type TestConfig } from '../dev/hidden-votes.ts';
 import { expected, textAt } from '../read.ts';
+import { until } from './helpers.ts';
 
 const FAST = { settleMs: 15, takeEffectMs: 5, arriveMs: 150, retryMs: 5, reconnectMs: 5 };
 const VIEWER = { id: '777', name: 'SecondAccount' };
@@ -71,7 +72,6 @@ function start({ answers = [], onType, config = {} }: Streamer = {}): Run {
 }
 const texts = (): string[] => fake.terms.map((term) => term.text);
 const line = (result: string, number: string): string => expected(result.split('\n').find((row) => row.startsWith(`${number}. `)), `an answer to question ${number}`);
-const until = async (check: () => boolean): Promise<void> => { for (let i = 0; i < 4000; i++) { if (check()) return; await new Promise((r) => setTimeout(r, 5)); } assert.fail('timed out'); };
 const assertNothingLeft = (): void => {
   assert.equal(existsSync(noteFile), false, 'no note is left behind');
   assert.equal(fake.accessTokens.size, 0, 'the sign-in was cancelled');
@@ -338,6 +338,26 @@ test('with all three words already on the list the held test messages are still 
   assertNothingLeft();
 });
 
+for (const word of ['!scissors', '!paper', '!rock']) {
+  test(`votes typed during the clean-up, while ${word} is being removed, are cleared too`, async () => {
+    let typed = 0;
+    const typing: TestConfig['fetch'] = (url, init) => {
+      const id = new URL(String(url)).searchParams.get('id');
+      const isNow = init.method === 'DELETE' && fake.terms.some((term) => term.id === id && term.text === word);
+      for (const { text } of isNow ? fake.terms : []) { typed += 1; fake.type(text, VIEWER); }
+      return fake.fetch(url, init);
+    };
+
+    const { ok, result } = await start({ config: { fetch: typing } }).done;
+
+    assert.equal(ok, true);
+    assert.ok(typed > 0, 'votes were typed');
+    assert.match(result, /the test's words are gone/);
+    assert.deepEqual(texts(), []);
+    assertNothingLeft();
+  });
+}
+
 test('a held message the test did not ask for is not cleared, also when a test account sent it', async () => {
   fake.addTerm('spoiler');
   const run = start({ answers: [[/Can you see/, () => { fake.type('a spoiler', VIEWER); fake.type('I say !paper', VIEWER); return 'n'; }]] });
@@ -397,15 +417,15 @@ test('Ctrl+C in a real process cleans up, and the saved sign-in of the app is no
   child.on('message', (message) => { end = message; });
   const exited = new Promise((resolve) => child.on('exit', resolve));
   try {
-    await until(() => output.includes('Press Enter to start'));
+    await until(() => output.includes('Press Enter to start'), 'the first question');
     typed.write('\n');
-    await until(() => output.includes('activate'));
+    await until(() => output.includes('activate'), 'the address to sign in at');
     child.send('approve');
-    await until(() => output.includes('Is that your streaming channel'));
+    await until(() => output.includes('Is that your streaming channel'), 'the question about the channel');
     typed.write('y\n');
-    await until(() => /hello \d+/.test(output));
+    await until(() => /hello \d+/.test(output), 'the line that says hello');
     child.send(expected(output.match(/hello \d+/)?.[0], 'a line to type'));
-    await until(() => output.includes('      !rock'));
+    await until(() => output.includes('      !rock'), 'the first vote to type');
     assert.equal(existsSync(join(settings, 'hidden-votes-test.json')), true);
     child.kill('SIGINT');
     await exited;

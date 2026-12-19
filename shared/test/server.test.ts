@@ -1,39 +1,28 @@
-import { test, before, after, type TestContext } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createApp, SETTINGS_FILE, OLD_TWITCH_TOKEN_FILE, type AppOptions } from '../server.ts';
+import { SETTINGS_FILE, OLD_TWITCH_TOKEN_FILE } from '../server.ts';
 import { startFakeTwitch } from '../dev/fake-twitch.ts';
 import { createTwitchAuth } from '../twitch-auth.ts';
 import { createTwitchAdapter } from '../adapters/twitch.ts';
 import { at, expected, isObject, textAt } from '../read.ts';
-import { publicState } from '../ui/stream.ts';
-import type { PublicState } from '../messages.ts';
+import { appWith, firstMessage, reasonOf, said, stateIn, tempFile, tick, TOKEN, trapdoorsIn, until, type ReadState } from './helpers.ts';
 import type { ChatAdapter, ChatState } from '../types.ts';
 
-type App = ReturnType<typeof createApp>;
-let app: App, base: string;
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const TOKEN = 'test-token';
+const tempFolder = (): string => mkdtempSync(join(tmpdir(), 'streamdaddy-pages-'));
 
-/** The selected game, in a test that knows which one it is. */
-const trapdoorsIn = ({ game }: App) => {
-  if ('pick' in game) throw new Error('Expected Trapdoors to be selected.');
-  return game;
-};
-/** The first message in what /events sent. */
-const stateIn = (text: string): PublicState => publicState(JSON.parse(expected(text.match(/^data: (.*)$/m)?.[1], 'a message')));
-/** A text that has to be there. */
-const said = (text: string | null | undefined): string => expected(text, 'a text');
-/** Why an action was refused. */
-const reasonOf = async (res: Response): Promise<string> => said(textAt(await res.json(), 'error'));
-
-/** Stands in for the built pages, so these tests need no build: each file says which page it is and has a place for the token. */
+/**
+ * Stands in for the built pages, so these tests need no build: each file says which page it is and has a place for the
+ * token. They are in a folder `dist`, and beside it is a file that must never be served.
+ */
 const builtPages = (): string => {
-  const dir = mkdtempSync(join(tmpdir(), 'streamdaddy-pages-'));
+  const root = tempFolder();
+  const dir = join(root, 'dist');
   for (const [file, name] of [
     ['shared/home/index.html', 'home page'], ['games/trapdoors/web/index.html', 'Trapdoors dashboard'],
     ['games/trapdoors/web/full.html', 'Trapdoors full view'], ['games/trapdoors/web/overlay.html', 'Trapdoors overlay'],
@@ -44,59 +33,66 @@ const builtPages = (): string => {
   }
   mkdirSync(join(dir, 'assets'));
   writeFileSync(join(dir, 'assets', 'index-Ab_1-2.js'), 'built();');
+  writeFileSync(join(root, 'outside.js'), 'secret();');
   return dir;
 };
 
-before(async () => {
-  app = createApp({ token: TOKEN, seed: 3, pagesDir: builtPages() });
-  await app.listen(0);
-  base = `http://127.0.0.1:${app.port}`;
-});
-after(() => app.close());
-
 interface Post { readonly token?: string | null; readonly origin?: string; readonly body?: object }
-const post = (path: string, { token = TOKEN, origin, body = {} }: Post = {}): Promise<Response> => fetch(base + path, {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json', ...(token && { 'X-Control-Token': token }), ...(origin && { Origin: origin }) },
-  body: JSON.stringify(body),
-});
+/** A server of its own with pages. `post` is a control action as anyone could send it, and `rawGet` asks for a path as it is written. */
+const withPages = async (t: TestContext) => {
+  const pagesDir = builtPages();
+  const made = await appWith(t, { pagesDir });
+  const post = (path: string, { token = TOKEN, origin, body = {} }: Post = {}): Promise<Response> => fetch(made.base + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(token && { 'X-Control-Token': token }), ...(origin && { Origin: origin }) },
+    body: JSON.stringify(body),
+  });
+  const rawGet = (path: string, host = `127.0.0.1:${made.app.port}`): Promise<number | undefined> => new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port: made.app.port, path, headers: { Host: host } }, (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject);
+  });
+  return { ...made, pagesDir, post, rawGet };
+};
 
-const rawGet = (path: string, headers: Readonly<Record<string, string>>): Promise<number | undefined> => new Promise((resolve, reject) => {
-  http.get({ host: '127.0.0.1', port: app.port, path, headers }, (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject);
-});
-
-test('the server listens on 127.0.0.1 only', () => {
+test('the server listens on 127.0.0.1 only', async (t) => {
+  const { app } = await appWith(t);
   assert.equal(at(app.server.address(), 'address'), '127.0.0.1');
 });
 
-test('control actions without the token are refused', async () => {
+test('control actions without the token are refused', async (t) => {
+  const { app, post } = await withPages(t);
   assert.equal((await post('/api/open', { token: null })).status, 403);
   assert.equal((await post('/api/open', { token: 'wrong' })).status, 403);
   assert.equal(app.game.state.phase, 'idle');
 });
 
-test('control actions from another website are refused even with the token', async () => {
+test('control actions from another website are refused even with the token', async (t) => {
+  const { app, post } = await withPages(t);
   assert.equal((await post('/api/open', { origin: 'https://evil.example' })).status, 403);
   assert.equal((await post('/api/open', { origin: 'null' })).status, 403);
   assert.equal(app.game.state.phase, 'idle');
 });
 
-test('control actions cannot be sent as a plain form post', async () => {
+test('control actions cannot be sent as a plain form post', async (t) => {
+  const { app, base } = await appWith(t);
   const res = await fetch(`${base}/api/open`, { method: 'POST', headers: { 'Content-Type': 'text/plain', 'X-Control-Token': TOKEN }, body: '{}' });
   assert.equal(res.status, 415);
+  assert.equal(app.game.state.phase, 'idle');
 });
 
-test('requests for another host name are refused (DNS rebinding)', async () => {
-  assert.equal(await rawGet('/dashboard', { Host: 'evil.example' }), 403);
-  assert.equal(await rawGet('/dashboard', { Host: `localhost:${app.port}` }), 200);
+test('requests for another host name are refused (DNS rebinding)', async (t) => {
+  const { app, rawGet } = await withPages(t);
+  assert.equal(await rawGet('/dashboard', 'evil.example'), 403);
+  assert.equal(await rawGet('/dashboard', `localhost:${app.port}`), 200);
 });
 
-test('other sites get no permission to read responses', async () => {
+test('other sites get no permission to read responses', async (t) => {
+  const { base } = await withPages(t);
   const res = await fetch(`${base}/full`, { headers: { Origin: 'https://evil.example' } });
   assert.equal(res.headers.get('access-control-allow-origin'), null);
 });
 
-test('no answer may be put in a frame, taken for another type or kept by the browser', async () => {
+test('no answer may be put in a frame, taken for another type or kept by the browser', async (t) => {
+  const { base } = await withPages(t);
   const requests: readonly (readonly [path: string, options?: RequestInit])[] = [['/'], ['/full'], ['/assets/index-Ab_1-2.js'], ['/events'], ['/nothing'], ['/api/nope', { method: 'POST' }]];
   for (const [path, options] of requests) {
     const { headers, body } = await fetch(base + path, options);
@@ -107,14 +103,16 @@ test('no answer may be put in a frame, taken for another type or kept by the bro
   }
 });
 
-test('only the home page and the dashboards carry the control token', async () => {
+test('only the home page and the dashboards carry the control token', async (t) => {
+  const { base } = await withPages(t);
   const page = async (path: string): Promise<string> => (await fetch(base + path)).text();
   for (const path of ['/', '/dashboard', '/trapdoors', '/rps']) assert.ok((await page(path)).includes(TOKEN), path);
   assert.ok(!(await page('/full')).includes(TOKEN));
   assert.ok(!(await page('/overlay')).includes(TOKEN));
 });
 
-test('a full round can be driven through the dashboard actions', async () => {
+test('a full round can be driven through the dashboard actions', async (t) => {
+  const { app, base, post } = await withPages(t);
   assert.equal((await post('/api/open', { origin: base })).status, 200);
   assert.equal((await post('/api/sim-join', { body: { count: 4 } })).status, 200);
   assert.equal((await post('/api/sim-say', { body: { name: 'Zed', text: '!join' } })).status, 200);
@@ -127,26 +125,41 @@ test('a full round can be driven through the dashboard actions', async () => {
   assert.equal((await post('/api/nope')).status, 404);
 });
 
-test('the event stream sends the current state on connect', async () => {
+for (const [count, joined] of [[50, 50], [51, 50], [5_000, 50], [0, 1], [-3, 1], [2.5, 1], ['7', 1]] as const) {
+  test(`one press for ${JSON.stringify(count)} fake chatters adds ${joined}`, async (t) => {
+    const { app, send } = await appWith(t, { settings: { maxPlayers: 0 } });
+    await send('open');
+    assert.equal((await send('sim-join', { count })).status, 200);
+    assert.equal(trapdoorsIn(app).state.players.length, joined);
+  });
+}
+
+test('the event stream sends the current state on connect', async (t) => {
+  const { app, base, send } = await appWith(t);
+  await send('open');
   const res = await fetch(`${base}/events`);
+  await res.body?.cancel();
   assert.match(said(res.headers.get('content-type')), /text\/event-stream/);
-  const reader = expected(res.body, 'a stream').getReader();
-  const { value } = await reader.read();
-  await reader.cancel();
-  const state = stateIn(new TextDecoder().decode(value));
+  const state = stateIn(await firstMessage(base));
+  assert.equal(state.phase, 'joining');
   assert.equal(state.phase, app.game.state.phase);
   assert.ok(Array.isArray(state.chats) && state.chats.some((c) => c.platform === 'sim'));
   assert.ok(!JSON.stringify(state).includes(TOKEN));
 });
 
-test('oversized request bodies are refused', async () => {
+test('oversized request bodies are refused', async (t) => {
+  const { post } = await withPages(t);
   const res = await post('/api/sim-say', { body: { name: 'a', text: 'x'.repeat(50_000) } });
   assert.equal(res.status, 413);
 });
 
-test('files outside the public folder are not served', async () => {
-  assert.equal(await rawGet('/../package.json', { Host: `127.0.0.1:${app.port}` }), 404);
-  assert.equal(await rawGet('/%2e%2e/server.js', { Host: `127.0.0.1:${app.port}` }), 404);
+test('files outside the folder of the built pages are not served', async (t) => {
+  const { pagesDir, rawGet } = await withPages(t);
+  assert.ok(existsSync(join(pagesDir, '..', 'outside.js')) && existsSync(join(REPO_ROOT, 'shared/server.ts')), 'the files that are asked for are there');
+  assert.equal(await rawGet('/assets/index-Ab_1-2.js'), 200, 'a file inside it is served');
+  for (const path of ['/../outside.js', '/%2e%2e/outside.js', '/assets/../../outside.js', '/assets/%2e%2e/%2e%2e/outside.js', '/assets/%2e%2e%2f%2e%2e%2foutside.js', '/shared/server.ts', '/../shared/server.ts']) {
+    assert.equal(await rawGet(path), 404, path);
+  }
 });
 
 test('pages never build HTML from chat data', () => {
@@ -161,101 +174,101 @@ test('pages never build HTML from chat data', () => {
 
 // --- Connect Twitch, against the local fake (dev/fake-twitch.ts). Nothing here talks to the real Twitch. ---
 
-const tick = (ms = 5): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-const until = async (check: () => boolean | Promise<boolean>, what: string): Promise<void> => {
-  for (let i = 0; i < 400; i++) { if (await check()) return; await tick(); }
-  assert.fail(`timed out waiting for ${what}`);
-};
+const twitchIn = ({ chats }: Awaited<ReturnType<ReadState>>): ChatState => expected(chats.find((chat) => chat.platform === 'twitch'), 'the chat of Twitch');
 
-test('Connect Twitch from the dashboard: code, connected, chat, disconnect, and no token anywhere', async (t) => {
+/** A server with the Connect Twitch button, and a stand-in for Twitch. Nobody has pressed it yet. */
+const withTwitch = async (t: TestContext) => {
   const fake = await startFakeTwitch({ interval: 0 });
-  const tokenFile = join(mkdtempSync(join(tmpdir(), 'streamdaddy-')), 'tokens.json');
+  const tokenFile = tempFile('tokens.json');
   const deps = { fetch: fake.fetch, WebSocket: fake.WebSocket, sleep: () => tick() };
   const auth = createTwitchAuth({ clientId: fake.clientId, tokenFile }, deps);
-  const twitchApp = createApp({ token: TOKEN, twitch: { auth, adapter: createTwitchAdapter({ tokens: auth.tokens }, deps) } });
-  await twitchApp.listen(0);
-  t.after(() => { twitchApp.close(); fake.close(); });
-  const url = `http://127.0.0.1:${twitchApp.port}`;
-  const send = (path: string, headers: Readonly<Record<string, string>> = { 'X-Control-Token': TOKEN }): Promise<Response> => fetch(url + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: '{}' });
-  const snapshot = async (): Promise<string> => {
-    const reader = expected((await fetch(`${url}/events`)).body, 'a stream').getReader();
-    const { value } = await reader.read();
-    await reader.cancel();
-    return new TextDecoder().decode(value);
+  // A sign-in that waits for the streamer asks Twitch again and again, also when nobody answers any more. A test that
+  // failed in the middle of one would never end.
+  t.after(async () => { await auth.disconnect(); fake.close(); });
+  const made = await appWith(t, { twitch: { auth, adapter: createTwitchAdapter({ tokens: auth.tokens }, deps) } });
+  /** Presses the button, and approves the sign-in as the streamer. Comes back when the chat is connected. */
+  const connect = async (): Promise<void> => {
+    assert.equal((await made.send('twitch-connect')).status, 200);
+    fake.approve();
+    await until(async () => twitchIn(await made.state()).status === 'connected', 'the chat of Twitch');
   };
-  const twitchChat = (): ChatState => expected(stateIn(snapshotText).chats.find((c) => c.platform === 'twitch'), 'the chat of Twitch');
-  let snapshotText: string;
+  return { ...made, fake, tokenFile, connect };
+};
 
-  // Connect and disconnect are control actions: token and same-site origin required.
-  assert.equal((await send('/api/twitch-connect', {})).status, 403);
-  assert.equal((await send('/api/twitch-disconnect', {})).status, 403);
-  assert.equal((await send('/api/twitch-connect', { 'X-Control-Token': TOKEN, Origin: 'https://evil.example' })).status, 403);
-  assert.equal(fake.requests.length, 0);
+test('connecting and disconnecting Twitch need the token and a page of this server', async (t) => {
+  const { fake, base } = await withTwitch(t);
+  const post = (path: string, headers: Readonly<Record<string, string>>): Promise<Response> => fetch(`${base}/api/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: '{}' });
+  for (const path of ['twitch-connect', 'twitch-disconnect']) {
+    assert.equal((await post(path, {})).status, 403, `${path} without the token`);
+    assert.equal((await post(path, { 'X-Control-Token': TOKEN, Origin: 'https://evil.example' })).status, 403, `${path} from another website`);
+  }
+  assert.equal(fake.requests.length, 0, 'Twitch is asked nothing');
+});
 
-  const started: unknown = await (await send('/api/twitch-connect')).json();
+test('Connect Twitch answers with a code for the dashboard, and the views are not sent it', async (t) => {
+  const { send, base } = await withTwitch(t);
+  const started: unknown = await (await send('twitch-connect')).json();
   assert.equal(at(started, 'success'), true);
   const data = at(started, 'data');
   if (!isObject(data)) throw new Error('Expected a code to sign in with.');
   const userCode = said(textAt(data, 'userCode'));
   assert.match(userCode, /^FAKE/);
   assert.deepEqual(Object.keys(data).sort(), ['expiresAt', 'userCode', 'verificationUri']);
-  snapshotText = await snapshot();
-  assert.equal(stateIn(snapshotText).twitch?.status, 'pending');
-  assert.ok(!snapshotText.includes(userCode), 'the code is not sent to the views');
+  const sent = await firstMessage(base);
+  assert.equal(stateIn(sent).twitch?.status, 'pending');
+  assert.ok(!sent.includes(userCode), 'the code is not sent to the views');
+});
 
-  fake.approve();
-  await until(() => auth.state.login === 'fakestreamer', 'connected with a name');
-  await until(() => twitchApp.game.state && fake.sockets.length > 0, 'chat socket');
-  await tick(20);
-  snapshotText = await snapshot();
-  assert.equal(twitchChat().status, 'connected');
-  assert.equal(twitchChat().detail, '#fakestreamer');
+test('once the streamer has approved the sign-in, the chat is connected with their name', async (t) => {
+  const { state, connect } = await withTwitch(t);
+  await connect();
+  const now = await state();
+  assert.deepEqual(twitchIn(now), { platform: 'twitch', status: 'connected', detail: '#fakestreamer' });
+  assert.deepEqual([now.twitch?.status, now.twitch?.login], ['connected', 'fakestreamer']);
+});
 
-  // Chat from the streamer's own channel reaches the game.
-  await send('/api/open');
+test('chat from the streamer\'s own channel reaches the game', async (t) => {
+  const { app, fake, send, connect } = await withTwitch(t);
+  await connect();
+  await send('open');
   fake.chat('!join', 'RealViewer');
-  assert.deepEqual(trapdoorsIn(twitchApp).state.players.map((p) => p.name), ['RealViewer']);
+  assert.deepEqual(trapdoorsIn(app).state.players.map((p) => p.name), ['RealViewer']);
+});
 
-  // No token in the state, the pages, the API answers or the server's error output.
+test('no token of Twitch is in what the views are sent, in a page or in an answer', async (t) => {
+  const { base, fake, tokenFile, send } = await withTwitch(t);
+  const outputs = [await (await send('twitch-connect')).text()];
+  fake.approve();
+  await until(async () => twitchIn(stateIn(await firstMessage(base))).status === 'connected', 'the chat of Twitch');
+  outputs.push(await firstMessage(base), await (await send('twitch-connect')).text());
+  for (const path of ['/dashboard', '/full', '/overlay']) outputs.push(await (await fetch(base + path)).text());
   const tokens: unknown = JSON.parse(readFileSync(tokenFile, 'utf8'));
   const [accessToken, refreshToken] = [said(textAt(tokens, 'accessToken')), said(textAt(tokens, 'refreshToken'))];
-  const outputs = [snapshotText, JSON.stringify(started), JSON.stringify(await (await send('/api/twitch-connect')).json())];
-  for (const path of ['/dashboard', '/full', '/overlay']) outputs.push(await (await fetch(url + path)).text());
   for (const output of outputs) {
     assert.ok(!output.includes(accessToken) && !output.includes(refreshToken) && !output.includes('fake-device'));
   }
-
-  assert.equal((await send('/api/twitch-disconnect')).status, 200);
-  snapshotText = await snapshot();
-  assert.equal(stateIn(snapshotText).twitch?.status, 'idle');
-  assert.equal(twitchChat().status, 'off');
-  assert.ok(fake.sockets.every((socket) => socket.closed));
 });
 
-test('with no Twitch set up the connect action explains and the game still works', async () => {
-  const res = await post('/api/twitch-connect');
+test('Disconnect turns the chat of Twitch off and closes its connection', async (t) => {
+  const { fake, send, state, connect } = await withTwitch(t);
+  await connect();
+  assert.equal((await send('twitch-disconnect')).status, 200);
+  const now = await state();
+  assert.equal(now.twitch?.status, 'idle');
+  assert.equal(twitchIn(now).status, 'off');
+  assert.ok(fake.sockets.length > 0 && fake.sockets.every((socket) => socket.closed));
+});
+
+test('with no Twitch set up the connect action explains and the game still works', async (t) => {
+  const { app, send } = await appWith(t);
+  const res = await send('twitch-connect');
   assert.equal(res.status, 409);
   assert.match(await reasonOf(res), /TWITCH_CLIENT_ID/);
+  assert.equal((await send('open')).status, 200);
+  assert.equal(app.game.state.phase, 'joining');
 });
 
 // --- timed rounds and settings ---
-
-const tempFile = (name: string): string => join(mkdtempSync(join(tmpdir(), 'streamdaddy-')), name);
-const appWith = async (t: TestContext, options?: AppOptions) => {
-  const made = createApp({ token: TOKEN, seed: 3, ...options });
-  await made.listen(0);
-  t.after(() => made.close());
-  const send = (path: string, body: object = {}): Promise<Response> => fetch(`http://127.0.0.1:${made.port}/api/${path}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Control-Token': TOKEN }, body: JSON.stringify(body),
-  });
-  const state = async (): Promise<PublicState> => {
-    const reader = expected((await fetch(`http://127.0.0.1:${made.port}/events`)).body, 'a stream').getReader();
-    const { value } = await reader.read();
-    await reader.cancel();
-    return stateIn(new TextDecoder().decode(value));
-  };
-  return { app: made, send, state };
-};
 
 test('the server clock runs the countdown, the round and the auto reopen', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
@@ -330,8 +343,8 @@ test('a damaged or tampered settings file falls back to the defaults', async (t)
 });
 
 test('settings are a control action and never need a file to work', async (t) => {
-  const { app: made, send } = await appWith(t);
-  const res = await fetch(`http://127.0.0.1:${made.port}/api/settings`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"auto":true}' });
+  const { base, send } = await appWith(t);
+  const res = await fetch(`${base}/api/settings`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"auto":true}' });
   assert.equal(res.status, 403);
   assert.equal((await send('settings', { auto: true })).status, 200);
 });
@@ -360,7 +373,7 @@ test('YouTube with auto rounds: the dashboard is warned when the free quota woul
 // --- rock paper scissors: one chat against the streamer ---
 
 test('the pick and "picked" are control actions of rock paper scissors against the streamer only', async (t) => {
-  const { send } = await appWith(t);
+  const { base, send } = await appWith(t);
   for (const [path, body] of [['pick', { hand: 'rock' }], ['picked', {}]] as const) {
     assert.equal((await send(path, body)).status, 409, `${path} while Trapdoors is selected`);
     const noToken = await fetch(`${base}/api/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -379,7 +392,8 @@ test('the pick and "picked" are control actions of rock paper scissors against t
 
 // --- the pages, and the files the server keeps ---
 
-test('the pages: the home page at / and /dashboard, and a dashboard for each game', async () => {
+test('the pages: the home page at / and /dashboard, and a dashboard for each game', async (t) => {
+  const { base } = await withPages(t);
   for (const [path, name] of [['/', 'home page'], ['/dashboard', 'home page'], ['/trapdoors', 'Trapdoors dashboard'], ['/rps', 'rock paper scissors dashboard']]) {
     const res = await fetch(base + path);
     assert.equal(res.status, 200, path);
@@ -392,17 +406,17 @@ test('the pages: the home page at / and /dashboard, and a dashboard for each gam
   assert.match(said(asset.headers.get('content-type')), /^text\/javascript/);
 });
 
-test('only built files are served from the built pages', async () => {
-  const host = { Host: `127.0.0.1:${app.port}` };
+test('only built files are served from the built pages', async (t) => {
+  const { rawGet } = await withPages(t);
   for (const path of ['/assets/../../package.json', '/assets/%2e%2e%2f%2e%2e%2fpackage.json', '/assets/nothing.js', '/assets/', '/ui/live.ts', '/shared/home/index.html', '/constructor', '/__proto__']) {
-    assert.equal(await rawGet(path, host), 404, path);
+    assert.equal(await rawGet(path), 404, path);
   }
 });
 
 test('pages that are not built say what to run', async (t) => {
-  const { app: made } = await appWith(t, { pagesDir: mkdtempSync(join(tmpdir(), 'streamdaddy-pages-')) });
+  const { base } = await appWith(t, { pagesDir: tempFolder() });
   for (const path of ['/', '/dashboard', '/trapdoors', '/rps']) {
-    const res = await fetch(`http://127.0.0.1:${made.port}${path}`);
+    const res = await fetch(base + path);
     assert.equal(res.status, 404, path);
     assert.match(await reasonOf(res), /bun run start/, path);
   }
@@ -410,9 +424,9 @@ test('pages that are not built say what to run', async (t) => {
 
 // The addresses a streamer put in OBS never change: /full and /overlay show whichever game is selected.
 test('the full view and overlay addresses serve the selected game\'s page', async (t) => {
-  const { send, app: made } = await appWith(t, { pagesDir: builtPages() });
+  const { base, send } = await withPages(t);
   const page = async (path: string): Promise<string> => {
-    const res = await fetch(`http://127.0.0.1:${made.port}${path}`);
+    const res = await fetch(base + path);
     assert.equal(res.status, 200, path);
     assert.match(said(res.headers.get('content-type')), /^text\/html/);
     return res.text();
@@ -432,11 +446,11 @@ test('the full view and overlay addresses serve the selected game\'s page', asyn
 });
 
 test('a stream page that is not built says what to run', async (t) => {
-  const { send, app: made } = await appWith(t, { pagesDir: mkdtempSync(join(tmpdir(), 'streamdaddy-pages-')) });
+  const { base, send } = await appWith(t, { pagesDir: tempFolder() });
   for (const game of ['trapdoors', 'rps']) {
     await send('settings', { game });
     for (const path of ['/full', '/overlay']) {
-      const res = await fetch(`http://127.0.0.1:${made.port}${path}`);
+      const res = await fetch(base + path);
       assert.equal(res.status, 404, `${path} with ${game} selected`);
       assert.match(await reasonOf(res), /bun run start/, `${path} with ${game} selected`);
     }

@@ -1,82 +1,17 @@
 // The server with YouTube chat: in a match, when it drops, what it costs, and the link of the stream.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createApp, type AppOptions } from '../server.ts';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import type { AppOptions } from '../server.ts';
 import { createYouTubeAdapter, LAST_WAIT_SECONDS, type YouTubeDeps } from '../adapters/youtube.ts';
-import { startFakeYouTube, typingInto } from '../dev/fake-youtube.ts';
-import { at, expected, textAt } from '../read.ts';
-import { publicState } from '../ui/stream.ts';
-import type { PublicState, StateOf } from '../messages.ts';
-import type { ChatAdapter, ChatState, ChatStatus, RealChat } from '../types.ts';
+import { startFakeYouTube, type FakeYouTube } from '../dev/fake-youtube.ts';
+import { at, expected } from '../read.ts';
+import { appWith, reasonOf, rpsIn, rpsOf, said, stubChat, tempFile, tick, trapdoorsIn, typingTo, until, type App, type ReadState, type StubChat } from './helpers.ts';
+import type { ChatState, ChatStatus, Fetch, RealChat, StreamedAnswer } from '../types.ts';
 import type { Result } from '../../games/rock-paper-scissors/types.ts';
 
-type App = ReturnType<typeof createApp>;
-const TOKEN = 'test-token';
-
-/** The selected game, in a test that knows which one it is. */
-const trapdoorsIn = ({ game }: App) => {
-  if ('pick' in game) throw new Error('Expected Trapdoors to be selected.');
-  return game;
-};
-const rpsIn = ({ game }: App) => {
-  if (!('pick' in game)) throw new Error('Expected rock paper scissors to be selected.');
-  return game;
-};
 const resultIn = (from: App): Result => expected(rpsIn(from).state.result, 'a result');
-/** The same for a message of /events. */
-const rpsOf = (state: PublicState): StateOf<'rps'> => {
-  if (state.game !== 'rps') throw new Error('Expected a message of rock paper scissors.');
-  return state;
-};
-/** The first message in what /events sent. */
-const stateIn = (text: string): PublicState => publicState(JSON.parse(expected(text.match(/^data: (.*)$/m)?.[1], 'a message')));
-/** A text that has to be there. */
-const said = (text: string | null | undefined): string => expected(text, 'a text');
-/** Why an action was refused. */
-const reasonOf = async (res: Response): Promise<string> => said(textAt(await res.json(), 'error'));
-
 const errorOf = async (res: Response): Promise<readonly [status: number, error: string]> => [res.status, await reasonOf(res)];
-
-const tick = (ms = 5): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-const until = async (check: () => boolean | Promise<boolean>, what: string): Promise<void> => {
-  for (let i = 0; i < 400; i++) { if (await check()) return; await tick(); }
-  assert.fail(`timed out waiting for ${what}`);
-};
-
-const tempFile = (name: string): string => join(mkdtempSync(join(tmpdir(), 'streamdaddy-')), name);
-const appWith = async (t: TestContext, options?: AppOptions) => {
-  const made = createApp({ token: TOKEN, seed: 3, ...options });
-  await made.listen(0);
-  t.after(() => made.close());
-  const send = (path: string, body: object = {}): Promise<Response> => fetch(`http://127.0.0.1:${made.port}/api/${path}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Control-Token': TOKEN }, body: JSON.stringify(body),
-  });
-  const state = async (): Promise<PublicState> => {
-    const reader = expected((await fetch(`http://127.0.0.1:${made.port}/events`)).body, 'a stream').getReader();
-    const { value } = await reader.read();
-    await reader.cancel();
-    return stateIn(new TextDecoder().decode(value));
-  };
-  return { app: made, send, state };
-};
-
-/** A chat adapter that says what it is told to: `report` sets its status, `say` is a chat message. */
-interface StubChat extends ChatAdapter {
-  report(status: ChatStatus): void;
-  say(userId: string, text: string, extra?: { readonly sentAt: number }): void;
-}
-const stubChat = (platform: RealChat, status: ChatStatus['status'] = 'connected'): StubChat => {
-  const chat: StubChat = { platform, report: () => {}, say: () => {}, start() {}, stop() {}, setListening() {} };
-  chat.start = (onMessage, report) => {
-    chat.report = report;
-    chat.say = (userId, text, extra) => onMessage({ platform, userId, displayName: userId, text, ...extra });
-    report({ status });
-  };
-  return chat;
-};
 
 // --- rock paper scissors: real YouTube chat ---
 
@@ -179,7 +114,7 @@ test('a last read that never comes back does not hold the match up for ever', as
 test('the disconnect rule: a chat that drops with no votes in gets the round replayed once, then the match ends', async (t) => {
   const twitch = stubChat('twitch');
   const youtube = stubChat('youtube');
-  const { app: made, send, state } = await rpsWith(t, { adapters: [twitch, youtube] });
+  const { send, state } = await rpsWith(t, { adapters: [twitch, youtube] });
   await send('settings', { auto: true });
   await send('open');
   twitch.say('tess', '!join');
@@ -245,25 +180,34 @@ const KEY = 'SECRET-YOUTUBE-KEY';
 /**
  * The real YouTube adapter connected to the local stand-in for YouTube's API. Its waits are over at once; how long it
  * waits after the lock goes by the test's clock. `type()` comes back when the message has reached the game.
+ * `connections()` is how many the adapter has asked for: it knows at once, the stand-in only when the request is there.
+ * `hasLooked()` comes back when the wait after the lock has looked at the clock once more.
  */
 const withFakeYouTube = async (t: TestContext, deps: YouTubeDeps = {}) => {
   const fake = await startFakeYouTube();
   t.after(() => fake.close());
-  const sleep = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 1));
-  const adapter = createYouTubeAdapter({ apiKey: KEY, videoId: 'VID' }, { apiUrl: fake.apiUrl, sleep, ...deps });
-  return { fake, adapter, type: typingInto(fake, adapter) };
+  let connections = 0, looks = 0;
+  const fetch: Fetch<StreamedAnswer> = (url, options) => {
+    if (String(url).includes('/liveChat/messages/stream')) connections += 1;
+    return globalThis.fetch(url, options);
+  };
+  // Between two connections the adapter sleeps for a second or more. In the wait after the lock it looks far more often.
+  const sleep = (ms: number): Promise<void> => { if (ms < SECOND) looks += 1; return tick(1); };
+  const adapter = createYouTubeAdapter({ apiKey: KEY, videoId: 'VID' }, { apiUrl: fake.apiUrl, sleep, fetch, ...deps });
+  const hasLooked = (): Promise<void> => {
+    const before = looks;
+    return until(() => looks > before, 'another look at the clock');
+  };
+  return { fake, adapter, type: typingTo(fake, adapter), connections: (): number => connections, hasLooked };
 };
-type ReadState = () => Promise<PublicState>;
 const youtubeIn = async (state: ReadState): Promise<ChatState> => expected((await state()).chats.find((chat) => chat.platform === 'youtube'), 'the chat of YouTube');
 const youtubeIs = (state: ReadState, status: ChatStatus['status']): Promise<void> => until(async () => (await youtubeIn(state)).status === status, `YouTube chat to be ${status}`);
-const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 40));
 
 test('a whole match of real YouTube chat against the streamer: join, votes, votes delivered after the lock, and the reveal', async (t) => {
-  const { fake, adapter, type } = await withFakeYouTube(t);
+  const { fake, adapter, type, connections, hasLooked } = await withFakeYouTube(t);
   const { app: made, send, state } = await rpsWith(t, { adapters: [adapter] });
   await youtubeIs(state, 'connected');
-  await pause();
-  assert.equal(fake.reads.length, 0, 'an idle game holds no connection open');
+  assert.equal(connections(), 0, 'an idle game holds no connection open');
   await send('open');
   assert.deepEqual(rpsOf(await state()).sides, ['streamer', 'youtube']);
   await type('Yuri', '!join');
@@ -283,7 +227,7 @@ test('a whole match of real YouTube chat against the streamer: join, votes, vote
   await type('Yana', '!paper', Date.now() - 100);
   await type('Yoko', '!scissors', Date.now() + 100);
   t.mock.timers.tick(LAST_WAIT_SECONDS * SECOND - 1);
-  await pause();
+  await hasLooked();
   assert.equal(made.game.state.phase, 'lock', 'not a moment too early');
   t.mock.timers.tick(1);
   await until(() => made.game.state.phase === 'reveal', 'the reveal');
@@ -292,8 +236,9 @@ test('a whole match of real YouTube chat against the streamer: join, votes, vote
   assert.deepEqual(result.hands, { streamer: 'rock', youtube: 'paper' });
   assert.equal(result.outcome, 'youtube');
   await until(() => fake.open === 0, 'the connection to be closed');
-  await pause();
-  assert.equal(fake.reads.length, 2, 'two connections for the whole match, and none during the reveal');
+  t.mock.timers.tick(7 * SECOND);
+  assert.equal(made.game.state.phase, 'reveal');
+  assert.equal(connections(), 2, 'two connections for the whole match, and none during the reveal');
 });
 
 test('real YouTube chat drops for good in the middle of a vote: the round is replayed, then the match ends, and no more is read', async (t) => {
@@ -438,70 +383,108 @@ test('YouTube will not push: the match is played with the old reads, and the das
 const VIDEO = 'dQw4w9WgXcQ';
 const NEXT_VIDEO = 'abcdefghij-';
 
-/** The whole app with the real YouTube adapter, a key and no stream yet, as main() makes it. */
-const appWithKey = async (t: TestContext, options: AppOptions = {}) => {
+/** The whole app with the real YouTube adapter, a key and no stream yet, as main() makes it. `prepare` tells the stand-in what it has to know before the app starts. */
+const appWithKey = async (t: TestContext, options: AppOptions = {}, prepare = (_fake: FakeYouTube): void => {}) => {
   const fake = await startFakeYouTube();
   t.after(() => fake.close());
+  prepare(fake);
   const made = await appWith(t, { adapters: [createYouTubeAdapter({ apiKey: KEY }, { apiUrl: fake.apiUrl })], ...options });
   return { fake, ...made };
 };
 
-test('a pasted YouTube link takes effect without a restart, is replaced by the next one and survives a restart', async (t) => {
+const savedIn = (settingsFile: string): unknown => JSON.parse(readFileSync(settingsFile, 'utf8'));
+const pasted = (id: string): string => `https://www.youtube.com/live/${id}?feature=share`;
+/** The settings file after a stream in which this link was pasted. */
+const afterStreamWith = async (t: TestContext, id: string): Promise<string> => {
   const settingsFile = tempFile('settings.json');
-  const { fake, send, state } = await appWithKey(t, { settingsFile });
+  const { send, state } = await appWithKey(t, { settingsFile });
+  assert.equal((await send('youtube-link', { link: pasted(id) })).status, 200);
+  await youtubeIs(state, 'connected');
+  return settingsFile;
+};
+
+test('with a key and no link yet, YouTube chat is off and YouTube is asked nothing', async (t) => {
+  const { fake, state } = await appWithKey(t);
   assert.deepEqual((await state()).youtube, { hasKey: true, videoId: null });
   assert.equal((await youtubeIn(state)).status, 'off');
   assert.equal(fake.requests.length, 0);
+});
 
-  assert.equal((await send('youtube-link', { link: `https://www.youtube.com/live/${VIDEO}?feature=share` })).status, 200);
+test('a pasted YouTube link takes effect without a restart', async (t) => {
+  const { fake, send, state } = await appWithKey(t);
+  assert.equal((await send('youtube-link', { link: pasted(VIDEO) })).status, 200);
   await youtubeIs(state, 'connected');
   assert.deepEqual((await state()).youtube, { hasKey: true, videoId: VIDEO });
   assert.equal(fake.requests.at(-1)?.params.id, VIDEO);
+});
 
-  for (const link of ['https://www.youtube.com/@name/live', 'hello', undefined]) {
+for (const link of ['https://www.youtube.com/@name/live', 'hello', undefined]) {
+  test(`pasted in place of a link, ${JSON.stringify(link) ?? 'nothing'} is refused with what to paste, and the stream stays`, async (t) => {
+    const { send, state } = await appWithKey(t);
+    await send('youtube-link', { link: pasted(VIDEO) });
     const [status, error] = await errorOf(await send('youtube-link', { link }));
     assert.equal(status, 409);
     assert.match(error, /[Pp]aste/);
-  }
-  assert.equal((await state()).youtube.videoId, VIDEO, 'a refused link changes nothing');
+    assert.equal((await state()).youtube.videoId, VIDEO);
+  });
+}
 
+test('the next link takes the place of the first, also in the settings file', async (t) => {
+  const settingsFile = tempFile('settings.json');
+  const { fake, send, state } = await appWithKey(t, { settingsFile });
+  await send('youtube-link', { link: pasted(VIDEO) });
+  await youtubeIs(state, 'connected');
   await send('youtube-link', { link: `youtu.be/${NEXT_VIDEO}` });
   await until(() => fake.requests.at(-1)?.params.id === NEXT_VIDEO, 'the new stream to be asked for');
-  assert.equal(at(JSON.parse(readFileSync(settingsFile, 'utf8')), 'youtubeVideoId'), NEXT_VIDEO);
+  assert.equal(at(savedIn(settingsFile), 'youtubeVideoId'), NEXT_VIDEO);
+});
 
-  // A restart during the stream keeps it, and asks for that stream at once.
-  const again = await appWithKey(t, { settingsFile });
-  await youtubeIs(again.state, 'connected');
-  assert.equal(again.fake.requests[0]?.params.id, NEXT_VIDEO);
+test('a restart during the stream keeps the link, and asks for that stream at once', async (t) => {
+  const settingsFile = await afterStreamWith(t, NEXT_VIDEO);
+  const { fake, state } = await appWithKey(t, { settingsFile });
+  await youtubeIs(state, 'connected');
+  assert.equal(fake.requests[0]?.params.id, NEXT_VIDEO);
+});
 
-  // The next day: the saved stream has ended.
-  const ended = { liveStreamingDetails: { actualEndTime: '2026-12-15T10:00:00Z' } };
-  const nextDay = await startFakeYouTube();
-  t.after(() => nextDay.close());
-  nextDay.videos.set(NEXT_VIDEO, ended);
-  const late = await appWith(t, { settingsFile, adapters: [createYouTubeAdapter({ apiKey: KEY }, { apiUrl: nextDay.apiUrl })] });
-  await youtubeIs(late.state, 'error');
-  assert.match(said((await youtubeIn(late.state)).detail), /stream has ended\. Paste the link of the new one/);
-  assert.doesNotMatch(JSON.stringify(await late.state()) + readFileSync(settingsFile, 'utf8'), new RegExp(KEY));
+test('the next day, when the saved stream has ended, the dashboard asks for the link of the new one', async (t) => {
+  const settingsFile = await afterStreamWith(t, VIDEO);
+  const { state } = await appWithKey(t, { settingsFile }, (fake) => {
+    fake.videos.set(VIDEO, { liveStreamingDetails: { actualEndTime: '2026-12-15T10:00:00Z' } });
+  });
+  await youtubeIs(state, 'error');
+  assert.match(said((await youtubeIn(state)).detail), /stream has ended\. Paste the link of the new one/);
+  assert.doesNotMatch(JSON.stringify(await state()), new RegExp(KEY));
+});
 
-  // Disconnect forgets the stream.
-  assert.equal((await late.send('youtube-disconnect')).status, 200);
-  assert.deepEqual((await late.state()).youtube, { hasKey: true, videoId: null });
-  assert.equal((await youtubeIn(late.state)).status, 'off');
-  assert.ok(!('youtubeVideoId' in JSON.parse(readFileSync(settingsFile, 'utf8'))));
+test('the API key is not in what the pages are sent, nor in the settings file', async (t) => {
+  const settingsFile = await afterStreamWith(t, VIDEO);
+  const { send, state } = await appWithKey(t, { settingsFile });
+  await youtubeIs(state, 'connected');
+  await send('settings', { joinSeconds: 45 });
+  assert.doesNotMatch(JSON.stringify(await state()) + readFileSync(settingsFile, 'utf8'), new RegExp(KEY));
+});
+
+test('Disconnect forgets the stream, also in the settings file', async (t) => {
+  const settingsFile = await afterStreamWith(t, VIDEO);
+  const { send, state } = await appWithKey(t, { settingsFile });
+  await youtubeIs(state, 'connected');
+  assert.equal((await send('youtube-disconnect')).status, 200);
+  assert.deepEqual((await state()).youtube, { hasKey: true, videoId: null });
+  assert.equal((await youtubeIn(state)).status, 'off');
+  assert.ok(existsSync(settingsFile) && at(savedIn(settingsFile), 'youtubeVideoId') === undefined);
 });
 
 test('the YouTube link is a control action, and without an API key it says how to add one', async (t) => {
   const settingsFile = tempFile('settings.json');
   writeFileSync(settingsFile, JSON.stringify({ joinSeconds: 45, youtubeVideoId: VIDEO }));
-  const { app: made, send, state } = await appWith(t, { settingsFile });
+  const { app: made, base, send, state } = await appWith(t, { settingsFile });
   assert.equal(made.game.state.settings.joinSeconds, 45, 'the settings in the same file still load');
   assert.equal((await state()).youtube.hasKey, false);
   const [status, error] = await errorOf(await send('youtube-link', { link: VIDEO }));
   assert.equal(status, 409);
   assert.match(error, /YOUTUBE_API_KEY.*\.env/);
   for (const path of ['youtube-link', 'youtube-disconnect']) {
-    const res = await fetch(`http://127.0.0.1:${made.port}/api/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ link: VIDEO }) });
+    const res = await fetch(`${base}/api/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ link: VIDEO }) });
     assert.equal(res.status, 403, path);
   }
   // The stream is kept for when the key is there. A saved id that is not one is forgotten, and the settings stay.

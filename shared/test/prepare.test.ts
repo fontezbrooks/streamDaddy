@@ -10,7 +10,7 @@ function checkout() {
   const root = mkdtempSync(join(tmpdir(), 'streamdaddy-start-'));
   const put = (file: string, text: string): void => { mkdirSync(dirname(join(root, file)), { recursive: true }); writeFileSync(join(root, file), text); };
   for (const file of ['package.json', 'bun.lock', 'shared/package.json', 'games/trapdoors/package.json', 'games/rock-paper-scissors/package.json', 'tsconfig.json', 'vite.config.ts',
-    'shared/ui/tokens.css', 'shared/home/main.tsx', 'games/trapdoors/web/src/main.tsx', 'games/rock-paper-scissors/web/src/main.tsx', 'shared/server.js']) put(file, file);
+    'shared/ui/tokens.css', 'shared/home/main.tsx', 'games/trapdoors/web/src/main.tsx', 'games/rock-paper-scissors/web/src/main.tsx', 'shared/server.ts']) put(file, file);
   const ran: string[] = [], said: string[] = [], fails = new Set<string>();
   const steps = {
     install() { ran.push('install'); if (fails.has('install')) return false; put('node_modules/vite/package.json', '{}'); return true; },
@@ -28,19 +28,45 @@ test('a fresh clone is installed and built, and the next start does neither', ()
   assert.deepEqual(said, []);
 });
 
-test('after a pull, only what is out of date is done again', () => {
+const BOTH = ['install', 'build'];
+/** Every file a start looks at, and what is done again when it is another one after a pull. */
+for (const [file, again] of [
+  ['package.json', BOTH], ['bun.lock', BOTH],
+  ['shared/package.json', ['install']], ['games/trapdoors/package.json', ['install']], ['games/rock-paper-scissors/package.json', ['install']],
+  ['tsconfig.json', ['build']], ['vite.config.ts', ['build']],
+  ['shared/ui/tokens.css', ['build']], ['shared/home/main.tsx', ['build']],
+  ['games/trapdoors/web/src/main.tsx', ['build']], ['games/rock-paper-scissors/web/src/main.tsx', ['build']],
+] as const) {
+  test(`after a pull that changed ${file} the start does this again, once: ${again.join(' and ')}`, () => {
+    const { put, start } = checkout();
+    start();
+
+    put(file, 'changed');
+
+    assert.deepEqual(start(), again);
+    assert.deepEqual(start(), []);
+  });
+}
+
+test('after a pull that changed only the server nothing is done again', () => {
+  const { put, start } = checkout();
+  start();
+  put('shared/server.ts', 'the server changed');
+  assert.deepEqual(start(), []);
+});
+
+test('a page file that is new is built, and so is one that is gone', () => {
   const { root, put, start } = checkout();
   start();
-  put('shared/server.js', 'the server changed');
-  assert.deepEqual(start(), [], 'the server is not built');
-  for (const file of ['shared/ui/tokens.css', 'games/trapdoors/web/src/main.tsx', 'games/rock-paper-scissors/web/src/New.tsx', 'shared/home/main.tsx', 'vite.config.ts']) {
-    put(file, 'changed');
-    assert.deepEqual(start(), ['build'], file);
-  }
+  put('games/rock-paper-scissors/web/src/New.tsx', 'new');
+  assert.deepEqual(start(), ['build']);
   rmSync(join(root, 'games/rock-paper-scissors/web/src/New.tsx'));
-  assert.deepEqual(start(), ['build'], 'a file that is gone');
-  put('bun.lock', 'changed');
-  assert.deepEqual(start(), ['install', 'build']);
+  assert.deepEqual(start(), ['build']);
+});
+
+test('when the built pages or the packages are deleted, only those are made again', () => {
+  const { root, start } = checkout();
+  start();
   rmSync(join(root, 'dist'), { recursive: true });
   assert.deepEqual(start(), ['build']);
   rmSync(join(root, 'node_modules'), { recursive: true });

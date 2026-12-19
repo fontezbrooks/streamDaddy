@@ -1,86 +1,53 @@
 // The server with either game: choosing one, its settings, its stages, and rock paper scissors against the streamer.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createApp, type AppOptions } from '../server.ts';
-import { at, expected, textAt } from '../read.ts';
-import { publicState } from '../ui/stream.ts';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { at, expected } from '../read.ts';
+import { appWith, reasonOf, rpsIn, rpsOf, said, stubChat, tempFile, trapdoorsIn, until, type ReadState } from './helpers.ts';
 import type { PublicState, StateOf } from '../messages.ts';
-import type { ChatAdapter, ChatStatus, RealChat } from '../types.ts';
-
-type App = ReturnType<typeof createApp>;
-const TOKEN = 'test-token';
-
-/** The selected game, in a test that knows which one it is. */
-const trapdoorsIn = ({ game }: App) => {
-  if ('pick' in game) throw new Error('Expected Trapdoors to be selected.');
-  return game;
-};
-const rpsIn = ({ game }: App) => {
-  if (!('pick' in game)) throw new Error('Expected rock paper scissors to be selected.');
-  return game;
-};
-/** The same for a message of /events. */
-const rpsOf = (state: PublicState): StateOf<'rps'> => {
-  if (state.game !== 'rps') throw new Error('Expected a message of rock paper scissors.');
-  return state;
-};
-/** The first message in what /events sent. */
-const stateIn = (text: string): PublicState => publicState(JSON.parse(expected(text.match(/^data: (.*)$/m)?.[1], 'a message')));
-/** A text that has to be there. */
-const said = (text: string | null | undefined): string => expected(text, 'a text');
-/** Why an action was refused. */
-const reasonOf = async (res: Response): Promise<string> => said(textAt(await res.json(), 'error'));
-
-const tick = (ms = 5): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-const until = async (check: () => boolean | Promise<boolean>, what: string): Promise<void> => {
-  for (let i = 0; i < 400; i++) { if (await check()) return; await tick(); }
-  assert.fail(`timed out waiting for ${what}`);
-};
-
-const tempFile = (name: string): string => join(mkdtempSync(join(tmpdir(), 'streamdaddy-')), name);
-const appWith = async (t: TestContext, options?: AppOptions) => {
-  const made = createApp({ token: TOKEN, seed: 3, ...options });
-  await made.listen(0);
-  t.after(() => made.close());
-  const send = (path: string, body: object = {}): Promise<Response> => fetch(`http://127.0.0.1:${made.port}/api/${path}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Control-Token': TOKEN }, body: JSON.stringify(body),
-  });
-  const state = async (): Promise<PublicState> => {
-    const reader = expected((await fetch(`http://127.0.0.1:${made.port}/events`)).body, 'a stream').getReader();
-    const { value } = await reader.read();
-    await reader.cancel();
-    return stateIn(new TextDecoder().decode(value));
-  };
-  return { app: made, send, state };
-};
-type ReadState = () => Promise<PublicState>;
+import type { ChatAdapter } from '../types.ts';
 
 // --- the Game setting: Trapdoors or rock paper scissors ---
 
+const TRAPDOORS_DEFAULTS = { joinSeconds: 60, roundSeconds: 300, maxPlayers: 50, auto: false };
+const RPS_DEFAULTS = { joinSeconds: 30, voteSeconds: 20, graceSeconds: 8, pointsToWin: 1, auto: false };
+
 test('Trapdoors is the game until the Game setting says otherwise, and the stream says which game it is', async (t) => {
-  const { app: made, send, state } = await appWith(t);
+  const { send, state } = await appWith(t);
   assert.equal((await state()).game, 'trapdoors');
+  assert.equal((await send('settings', { game: 'rps' })).status, 200);
+  assert.equal((await state()).game, 'rps');
+  assert.equal((await send('settings', { game: 'trapdoors' })).status, 200);
+  assert.equal((await state()).game, 'trapdoors');
+});
+
+test('a game that does not exist, or a bad setting with it, is refused and does not switch the game', async (t) => {
+  const { send, state } = await appWith(t);
   assert.equal((await send('settings', { game: 'chess' })).status, 409);
-  assert.equal((await send('settings', { game: 'rps', voteSeconds: 5 })).status, 409, 'a refused setting does not switch the game');
+  assert.equal((await send('settings', { game: 'rps', voteSeconds: 5 })).status, 409);
   assert.equal((await state()).game, 'trapdoors');
+});
 
+test('each game has settings of its own: the stream sends those of the selected game, and it takes no others', async (t) => {
+  const { send, state } = await appWith(t);
+  assert.deepEqual((await state()).settings, TRAPDOORS_DEFAULTS);
   assert.equal((await send('settings', { game: 'rps', voteSeconds: 15 })).status, 200);
-  const rps = await state();
-  assert.equal(rps.game, 'rps');
-  assert.deepEqual(rps.settings, { joinSeconds: 30, voteSeconds: 15, graceSeconds: 8, pointsToWin: 1, auto: false });
+  assert.deepEqual((await state()).settings, { ...RPS_DEFAULTS, voteSeconds: 15 });
   assert.equal((await send('settings', { maxPlayers: 10 })).status, 409, 'Trapdoors settings belong to Trapdoors');
+  await send('settings', { game: 'trapdoors' });
+  assert.deepEqual((await state()).settings, TRAPDOORS_DEFAULTS);
+});
 
+test('the game cannot be changed while a match is on: the streamer is told to end it, and then it can', async (t) => {
+  const { app, send } = await appWith(t);
+  await send('settings', { game: 'rps' });
   await send('open');
-  assert.equal(made.game.state.phase, 'joining');
+  assert.equal(app.game.state.phase, 'joining');
   const res = await send('settings', { game: 'trapdoors' });
   assert.equal(res.status, 409);
   assert.match(await reasonOf(res), /End the match/);
   await send('end');
   assert.equal((await send('settings', { game: 'trapdoors' })).status, 200);
-  assert.deepEqual((await state()).settings, { joinSeconds: 60, roundSeconds: 300, maxPlayers: 50, auto: false });
 });
 
 test('a whole rock paper scissors match runs through the dashboard actions with fake chatters', async (t) => {
@@ -111,21 +78,6 @@ test('a whole rock paper scissors match runs through the dashboard actions with 
 });
 
 // --- rock paper scissors: one chat against the streamer ---
-
-/** A chat adapter that says what it is told to: `report` sets its status, `say` is a chat message. */
-interface StubChat extends ChatAdapter {
-  report(status: ChatStatus): void;
-  say(userId: string, text: string, extra?: { readonly sentAt: number }): void;
-}
-const stubChat = (platform: RealChat, status: ChatStatus['status'] = 'connected'): StubChat => {
-  const chat: StubChat = { platform, report: () => {}, say: () => {}, start() {}, stop() {}, setListening() {} };
-  chat.start = (onMessage, report) => {
-    chat.report = report;
-    chat.say = (userId, text, extra) => onMessage({ platform, userId, displayName: userId, text, ...extra });
-    report({ status });
-  };
-  return chat;
-};
 
 test('Open match makes it the one connected chat against the streamer, and the two chats with both or none', async (t) => {
   const sidesWith = async (adapters: readonly ChatAdapter[], versus?: string): Promise<StateOf<'rps'>['sides']> => {
@@ -178,46 +130,90 @@ test('the kind of match is fixed when it opens: a chat that connects or drops la
   assert.deepEqual(rpsOf(await state()).sides, ['streamer', 'youtube']);
 });
 
-test('a whole match against the streamer runs through the dashboard actions: a pick, then the house', async (t) => {
+/** Twitch chat against the streamer, on the test's clock. The match is open for joining and nobody is in it. */
+const againstStreamer = async (t: TestContext) => {
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
-  const { app: made, send, state } = await appWith(t);
-  const picked = async (): Promise<unknown> => at(await (await send('picked')).json(), 'data');
+  const made = await appWith(t);
+  const { send } = made;
   await send('settings', { game: 'rps' });
-  assert.equal((await send('pick', { hand: 'rock' })).status, 409, 'no match');
   await send('open', { versus: 'streamer' });
+  /** Two chatters join, the vote opens, and a third votes scissors. */
+  const vote = async (): Promise<void> => {
+    await send('sim-join', { count: 2, side: 'twitch' });
+    await send('start');
+    await send('sim-say', { name: 'Zed', side: 'twitch', text: '!scissors' });
+  };
+  return {
+    ...made,
+    vote,
+    /** What the dashboard is told about the pick. */
+    picked: async (): Promise<unknown> => at(await (await send('picked')).json(), 'data'),
+    result: async () => expected(rpsOf(await made.state()).result, 'a result'),
+    /** The rest of the vote, and the lock. */
+    toReveal: (): void => t.mock.timers.tick(28_000),
+    afterReveal: (): void => t.mock.timers.tick(8_000),
+  };
+};
+
+test('the streamer cannot pick when no match is on', async (t) => {
+  const { send } = await appWith(t);
+  await send('settings', { game: 'rps' });
+  assert.equal((await send('pick', { hand: 'rock' })).status, 409);
+});
+
+test('a match against the streamer starts once someone of its own chat is in, and not for the other chat', async (t) => {
+  const { send } = await againstStreamer(t);
   assert.equal((await send('start')).status, 409, 'nobody in the chat yet');
   await send('sim-join', { count: 2, side: 'youtube' });
   assert.equal((await send('start')).status, 409, 'YouTube chat is not in this match');
   await send('sim-join', { count: 2, side: 'twitch' });
   assert.equal((await send('start')).status, 200);
+});
 
-  await send('sim-say', { name: 'Zed', side: 'twitch', text: '!scissors' });
+test('a pick: the dashboard is told that there is one but not which, and viewers cannot see it counted', async (t) => {
+  const { send, state, vote, picked } = await againstStreamer(t);
+  await vote();
   assert.deepEqual(await picked(), { picked: false });
   const answer = await send('pick', { hand: 'rock' });
   assert.equal(answer.status, 200);
   assert.deepEqual(await answer.json(), { success: true, data: null, error: null }, 'the answer does not say which hand');
   assert.deepEqual(await picked(), { picked: true });
-  assert.equal((await send('pick', { hand: 'spock' })).status, 409);
-  const voting = rpsOf(await state());
-  assert.deepEqual(voting.voters, { twitch: 1, streamer: 0 }, 'the pick is not counted where viewers can see it');
-  t.mock.timers.tick(28_000);
-  const reveal = expected(rpsOf(await state()).result, 'a result');
-  assert.deepEqual(reveal.hands, { twitch: 'scissors', streamer: 'rock' });
-  assert.equal(reveal.house, false);
-  t.mock.timers.tick(8_000);
-  assert.equal((await state()).winner, 'streamer');
+  assert.deepEqual(rpsOf(await state()).voters, { twitch: 1, streamer: 0 });
+});
 
-  // The rematch: nobody picks, so the house does.
+test('a hand that does not exist is refused, and is no pick', async (t) => {
+  const { send, vote, picked } = await againstStreamer(t);
+  await vote();
+  assert.equal((await send('pick', { hand: 'spock' })).status, 409);
+  assert.deepEqual(await picked(), { picked: false });
+});
+
+test('the reveal shows the hand the streamer picked, and the match goes to whoever won', async (t) => {
+  const { send, state, vote, result, toReveal, afterReveal } = await againstStreamer(t);
+  await vote();
+  await send('pick', { hand: 'rock' });
+  toReveal();
+  const { hands, house } = await result();
+  assert.deepEqual(hands, { twitch: 'scissors', streamer: 'rock' });
+  assert.equal(house, false);
+  afterReveal();
+  assert.equal((await state()).winner, 'streamer');
+});
+
+test('a rematch starts with no pick from the match before, and when the streamer does not pick the house does', async (t) => {
+  const { app, send, vote, picked, result, toReveal, afterReveal } = await againstStreamer(t);
+  await vote();
+  await send('pick', { hand: 'rock' });
+  toReveal();
+  afterReveal();
   await send('open', { versus: 'streamer' });
-  await send('sim-join', { count: 1, side: 'twitch' });
-  await send('start');
-  await send('sim-say', { name: 'Zed', side: 'twitch', text: '!scissors' });
-  assert.deepEqual(await picked(), { picked: false }, 'a new round starts with no pick');
-  t.mock.timers.tick(28_000);
-  const house = expected(rpsOf(await state()).result, 'a result');
-  assert.equal(house.house, true);
-  assert.match(said(house.hands.streamer), /^(rock|paper|scissors)$/);
-  assert.equal(made.game.state.phase, 'reveal');
+  await vote();
+  assert.deepEqual(await picked(), { picked: false });
+  toReveal();
+  const { house, hands } = await result();
+  assert.equal(house, true);
+  assert.match(said(hands.streamer), /^(rock|paper|scissors)$/);
+  assert.equal(app.game.state.phase, 'reveal');
 });
 
 // --- both games: what is kept across a restart, and every stage ---
