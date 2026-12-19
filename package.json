@@ -9,7 +9,7 @@
   "workspaces": ["shared", "games/*"],
   "scripts": {
     "start": "node shared/start.ts",
-    "test": "node --test --experimental-test-coverage --test-coverage-lines=96 --test-coverage-branches=92 --test-coverage-functions=91 \"shared/test/*.test.ts\" \"games/*/test/*.test.ts\"",
+    "test": "node --test --experimental-test-coverage --test-coverage-lines=97 --test-coverage-branches=92 --test-coverage-functions=92 \"shared/test/*.test.ts\" \"games/*/test/*.test.ts\"",
     "build": "vite build",
     "check": "tsc -p tsconfig.json && tsc -p tsconfig.node.json && node --test shared/test/checks/type-rules.test.ts",
     "test:pages": "node --test \"shared/test/pages/*.test.ts\"",
