@@ -280,10 +280,10 @@ const LOST = { status: 'connecting', detail: 'connection lost, retrying' };
 const UNREACHABLE = { status: 'connecting', detail: 'Could not reach Twitch. Trying again.' };
 
 /** Connected to a Twitch that can go away: `network.isUp` says whether it can be reached. */
-const connectedToTwitch = async (t: TestContext) => {
+const connectedToTwitch = async (t: TestContext, config: TwitchConfig = { accessToken: 'TOKEN' }) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_000_000 });
   const network = { isUp: true, isSignedIn: true };
-  const made = twitchFor(t, { accessToken: 'TOKEN' }, (url) => {
+  const made = twitchFor(t, config, (url) => {
     if (!network.isUp) throw new TypeError('fetch failed');
     return url.includes(VALIDATE) && !network.isSignedIn ? json({}, 401) : undefined;
   });
@@ -341,9 +341,6 @@ test('a quiet chat is not a silent Twitch: its sign of life every 10 seconds is 
 
 test('Twitch cannot be reached three times in a row: the pauses grow, and once it answers chat is connected', async (t) => {
   const { network, opened, statuses, socket, welcome, callsTo, pass } = await connectedToTwitch(t);
-  // The adapter goes on waiting for a sign of life of a connection that is already lost, and when that time is over it
-  // puts the next try off. With a long time promised, this test sees the pauses alone.
-  await welcome(0, 'SESSION1', 600);
   network.isUp = false;
   socket(0).drop();
   const before = callsTo(VALIDATE).length;
@@ -363,6 +360,43 @@ test('Twitch cannot be reached three times in a row: the pauses grow, and once i
   assert.equal(statuses.at(-1)?.status, 'connected');
   // The next trouble starts from the shortest pause again.
   socket(1).drop();
+  await pass(SECOND);
+  assert.equal(opened.length, 3);
+});
+
+type Connected = Awaited<ReturnType<typeof connectedToTwitch>>;
+const waysToLoseTwitch: readonly (readonly [what: string, lose: (chat: Connected) => void | Promise<void>])[] = [
+  ['closes the connection', ({ socket }) => socket(0).drop()],
+  ['goes silent', ({ pass }) => pass(SILENCE_MS)],
+  ['takes the subscription back', ({ socket }) => socket(0).receive({ metadata: { message_type: 'revocation' }, payload: { subscription: { status: 'authorization_revoked' } } })],
+];
+for (const [what, lose] of waysToLoseTwitch) {
+  test(`Twitch ${what} and cannot be reached: the tries come 1, 3, 7 and 15 seconds later`, async (t) => {
+    const chat = await connectedToTwitch(t, { tokens: renewable() });
+    chat.network.isUp = false;
+    await lose(chat);
+    await flush();
+    assert.equal(chat.statuses.at(-1)?.status, 'connecting');
+    const tries: number[] = [];
+    for (let second = 1; second <= 30; second++) {
+      const before = chat.callsTo(VALIDATE).length;
+      await chat.pass(SECOND);
+      if (chat.callsTo(VALIDATE).length > before) tries.push(second);
+    }
+    assert.deepEqual(tries, [1, 3, 7, 15]);
+  });
+}
+
+test('a connection that came back is watched too: 15 seconds of silence, and it counts as lost', async (t) => {
+  const { opened, statuses, socket, welcome, pass } = await connectedToTwitch(t);
+  socket(0).drop();
+  await pass(SECOND);
+  await welcome(1, 'SESSION2');
+  await pass(SILENCE_MS - 1);
+  assert.equal(statuses.at(-1)?.status, 'connected');
+  await pass(1);
+  assert.deepEqual(statuses.at(-1), LOST);
+  assert.equal(socket(1).closed, true);
   await pass(SECOND);
   assert.equal(opened.length, 3);
 });

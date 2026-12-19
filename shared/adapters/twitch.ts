@@ -180,6 +180,7 @@ export function createTwitchAdapter({ accessToken, channel, tokens = { get: () =
     onStatus({ status: 'connecting', detail });
     const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** attempts++);
     const mine = run;
+    clearTimeout(keepaliveTimer); // the connection it listened to is lost; firing now would put this try off
     clearTimeout(retryTimer);
     retryTimer = setTimeout(() => begin(mine), delay);
     retryTimer.unref?.();
