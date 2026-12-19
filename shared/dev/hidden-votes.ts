@@ -28,6 +28,7 @@ const SCOPES = ['user:read:chat', 'moderator:manage:automod', 'moderator:manage:
 const VOTES = ['!rock', '!paper', '!scissors'];
 const OTHER_SPELLINGS = ['!rock*', '*!rock']; // a * is allowed only at the start or the end
 const MODERATOR_BADGES = ['moderator', 'lead_moderator'];
+const QUEUE = 'the AutoMod Queue in Mod View'; // https://help.twitch.tv/s/article/mod-view
 const NOTE_NAME = 'hidden-votes-test.json';
 const PAGE_SIZE = 100;
 const REQUEST_MS = 10_000;
@@ -279,8 +280,11 @@ function openNote(file: string) {
   };
 }
 
-/** Take back everything in the note. Answers the channel's terms as they are afterwards. */
-async function cleanUp(twitch: Twitch, note: ReturnType<typeof openNote>, say: Say): Promise<readonly Term[]> {
+/**
+ * Take back everything in the note. Answers the channel's terms as they are afterwards.
+ * `listenOn` waits, once the words are gone, for what Twitch still has to tell. That goes into the note meanwhile.
+ */
+async function cleanUp(twitch: Twitch, note: ReturnType<typeof openNote>, say: Say, listenOn?: () => Promise<void>): Promise<readonly Term[]> {
   const { terms } = note.kept;
   const listed = await twitch.listTerms();
   for (const { text, id, askedAt } of terms) {
@@ -289,9 +293,14 @@ async function cleanUp(twitch: Twitch, note: ReturnType<typeof openNote>, say: S
     if (ours) await twitch.removeTerm(ours.id);
     else if (listed.some((term) => isSame(term.text, text))) say(`"${text}" is in your blocked terms, but not from this test, so I left it alone.`);
   }
-  for (const id of note.kept.held) await twitch.deny(id);
   const after = await twitch.listTerms();
   if (terms.some(({ id }) => id && after.some((term) => term.id === id))) throw new Error('Twitch still lists a word this test added.');
+  note.save({ terms: [] }); // from here on only held messages can be left
+  await listenOn?.();
+  for (let [id] = note.kept.held; id; [id] = note.kept.held) { // read again each time: more can come in meanwhile
+    await twitch.deny(id);
+    note.save({ held: note.kept.held.slice(1) });
+  }
   note.remove();
   return after;
 }
@@ -383,7 +392,7 @@ export interface TestConfig {
   readonly timing?: Readonly<typeof TIMING>;
 }
 
-/** @returns ok: the test got to its end and the channel is clean */
+/** @returns ok: the test got to its end, and all it knows of on the channel is taken back */
 export async function runTest({ say, ask, signal }: Person, { clientId, noteFile, fetch = globalThis.fetch, WebSocket = globalThis.WebSocket, timing = TIMING }: TestConfig): Promise<{ ok: boolean; result: string }> {
   const twitch = createTwitch({ clientId, fetch });
   const note = openNote(noteFile);
@@ -568,7 +577,7 @@ export async function runTest({ say, ask, signal }: Person, { clientId, noteFile
     if (!await yesNo(`\nSigned in as ${twitch.login}. Is that your streaming channel?`)) throw new Error('Then sign in to Twitch as the streamer in that browser, and start the test again. Nothing was changed.');
     if (note.value && note.value.channel !== twitch.user.id) throw new Error('The last run was on another channel and left words there. Start again and sign in as that channel first.');
     isMine = true;
-    if (note.value) { await cleanUp(twitch, note, say); say('The leftovers of the last run are gone.'); }
+    if (note.value) { await cleanUp(twitch, note, say); say(`The words of the last run are gone, and so are the held messages it knew of. One that was held after it stopped may still be in ${QUEUE}.`); }
 
     before = await twitch.listTerms();
     link = listen(twitch, WebSocket, timing.reconnectMs, onEvent);
@@ -603,20 +612,37 @@ export async function runTest({ say, ask, signal }: Person, { clientId, noteFile
     if (facts.notice) facts.laterNotice = (await ask('\nI cleared the held messages without publishing them. Did the second account see anything new? Type it (Enter for nothing): ')).trim();
   }
 
+  // How long the clean-up listens on once the words are gone. A message can be held until the removal takes effect, and
+  // the notice of it takes a moment: the steps above allow Twitch these two times for the same two things. Twitch
+  // documents no longest delay and has no list of held messages, so no wait can prove that the queue is empty.
+  const listenMs = timing.takeEffectMs + timing.settleMs;
+  let listened: Promise<void> | undefined; // another try does not wait again
+  async function listenOn(): Promise<void> {
+    say(`\nThe test's words are gone. I listen ${seconds(listenMs)} more, in case Twitch is late to tell me about a held message.`);
+    await delay(listenMs);
+  }
+  function aboutHeld(): string {
+    const heardAll = link?.isUp && !link.drops && !link.error; // Twitch does not repeat what a lost connection missed
+    if (!heardAll) return `I was not listening to Twitch all the time, so a held test message may be left. Look in ${QUEUE}.`;
+    return `Every held test message I was told of within ${seconds(listenMs)} after that is cleared. Twitch can be later than that, so look once in ${QUEUE}.`;
+  }
+
   async function finish(): Promise<void> {
     const atStart = before;
     const added = note.value?.terms.map(({ text }) => text) ?? [];
     for (let tries = 1; isMine && note.value; tries++) {
       try {
-        const after = await cleanUp(twitch, note, say);
+        const after = await cleanUp(twitch, note, say, link ? () => listened ??= listenOn() : undefined);
         const isSameList = atStart && after.length === atStart.length && after.every((term) => atStart.some(({ id }) => id === term.id));
-        facts.cleanUp = `the test's words are gone${isSameList ? ' and the list of blocked terms is as it was.' : '. The list of blocked terms changed in another way meanwhile.'}`;
+        facts.cleanUp = `the test's words are gone${isSameList ? ' and the list of blocked terms is as it was.' : '. The list of blocked terms changed in another way meanwhile.'} ${aboutHeld()}`;
         const extra = atStart ? after.filter((term) => !atStart.some(({ id }) => id === term.id)) : [];
         if (extra.length) say(`New in your blocked terms, not added by me: ${extra.map((term) => `"${term.text}"`).join(', ')}. Remove them if you do not want them.`);
       } catch (error) {
         if (tries < TRIES) { await delay(timing.retryMs); continue; }
-        facts.cleanUp = 'NOT DONE. Words are still blocked.';
-        say(`\nThe clean-up did not work: ${messageOf(error)}\nMay still be in your blocked terms: ${added.join(', ') || 'none of them'}\nStart this test again and it removes them first. Or do it by hand: Creator Dashboard, Settings, Moderation, Blocked terms and phrases.`);
+        const isWordLeft = Boolean(note.value?.terms.length);
+        facts.cleanUp = `NOT DONE. ${isWordLeft ? 'Words are still blocked, and' : "The test's words are gone, but"} held test messages may still be in ${QUEUE}.`;
+        const words = isWordLeft ? `\nMay still be in your blocked terms: ${added.join(', ')}. By hand: Creator Dashboard, Settings, Moderation, Blocked terms and phrases.` : '';
+        say(`\nThe clean-up did not work: ${messageOf(error)}${words}\nHeld test messages may still be in ${QUEUE}. Deny them there.\nOr start this test again: it takes back what it knows of first.`);
         break;
       }
     }
