@@ -1,14 +1,13 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSimulator } from '../adapters/simulator.ts';
-import { createTwitchAdapter, parseTwitchFrame, type TokenSource } from '../adapters/twitch.ts';
+import { createTwitchAdapter, parseTwitchFrame, type TokenSource, type TwitchConfig } from '../adapters/twitch.ts';
 import { at, expected } from '../read.ts';
+import { detailOf, json } from './helpers.ts';
 import type { ChatMessage, ChatStatus, Fetch, RequestOptions } from '../types.ts';
 
+/** Everything that was already on its way has happened. */
 const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
-const json = (body: unknown, status = 200): Response => Response.json(body, { status });
-/** What the dashboard was told last. */
-const detailOf = (statuses: readonly ChatStatus[]): string => expected(statuses.at(-1)?.detail, 'a detail');
 
 // --- simulator ---
 
@@ -72,9 +71,9 @@ const twitchChatFrame = {
     },
   },
 };
-const twitchWelcome = (id = 'SESSION1') => ({
+const twitchWelcome = (id = 'SESSION1', keepaliveSeconds = 10) => ({
   metadata: { message_id: 'w1', message_type: 'session_welcome', message_timestamp: '2023-07-19T14:56:51.634234626Z' },
-  payload: { session: { id, status: 'connected', connected_at: '2023-07-19T14:56:51.616329898Z', keepalive_timeout_seconds: 10, reconnect_url: null } },
+  payload: { session: { id, status: 'connected', connected_at: '2023-07-19T14:56:51.616329898Z', keepalive_timeout_seconds: keepaliveSeconds, reconnect_url: null } },
 });
 
 test('Twitch chat notification becomes a chat message', () => {
@@ -88,43 +87,68 @@ test('Twitch frames that are not chat messages are ignored', () => {
   for (const frame of [keepalive, follow, broken, twitchWelcome(), null, {}]) assert.equal(parseTwitchFrame(frame), null);
 });
 
+/** A connection to Twitch that the test speaks for. */
 class FakeSocket {
-  static opened: FakeSocket[] = [];
   onmessage: ((message: { readonly data: unknown }) => void) | undefined;
   onclose: (() => void) | undefined;
   onerror: (() => void) | undefined;
   closed = false;
   readonly url: string;
-  constructor(url: string) { this.url = url; FakeSocket.opened.push(this); }
+  constructor(url: string) { this.url = url; }
   close(): void { this.closed = true; }
   receive(frame: unknown): void { this.onmessage?.({ data: JSON.stringify(frame) }); }
+  /** Twitch closes it, or the network does. */
+  drop(): void { this.closed = true; this.onclose?.(); }
 }
 
-const opened = (index: number): FakeSocket => expected(FakeSocket.opened[index], `connection ${index}`);
-
-interface Call { readonly url: string; readonly options?: RequestOptions }
-/** The request that subscribes to chat. */
-const subscriptionIn = (calls: readonly Call[]): RequestOptions => expected(calls.find((c) => c.url.includes('/eventsub/subscriptions'))?.options, 'a subscription');
-
-const twitchFetch = (calls: Call[]): Fetch => async (url, options = {}) => {
-  calls.push({ url: String(url), options });
-  if (String(url).includes('/oauth2/validate')) return json({ client_id: 'CLIENT', login: 'streamer', user_id: '777', scopes: ['user:read:chat'], expires_in: 5000 });
-  if (String(url).includes('/helix/users')) return json({ data: [{ id: '12826', login: 'twitch' }] });
-  if (String(url).includes('/helix/eventsub/subscriptions')) return json({ data: [{ id: 'sub1' }] }, 202);
+interface Call { readonly url: string; readonly options: RequestOptions }
+/** What Twitch answers when all is well. */
+const usualAnswer = (url: string): Response => {
+  if (url.includes('/oauth2/validate')) return json({ client_id: 'CLIENT', login: 'streamer', user_id: '777', scopes: ['user:read:chat'], expires_in: 5000 });
+  if (url.includes('/helix/users')) return json({ data: [{ id: '12826', login: 'twitch' }] });
+  if (url.includes('/helix/eventsub/subscriptions')) return json({ data: [{ id: 'sub1' }] }, 202);
   throw new Error(`unexpected fetch ${url}`);
 };
 
-test('Twitch adapter validates the token, subscribes on welcome, then yields chat', async () => {
-  FakeSocket.opened = [];
-  const calls: Call[] = [], messages: ChatMessage[] = [], statuses: string[] = [];
-  const adapter = createTwitchAdapter({ accessToken: 'TOKEN', channel: 'twitch' }, { fetch: twitchFetch(calls), WebSocket: FakeSocket });
-  await adapter.start((m) => messages.push(m), (s) => statuses.push(s.status));
+/**
+ * The real adapter, and a Twitch whose answers and connections are the test's. `answer` can step in for the usual
+ * answer to a request.
+ */
+const twitchFor = (t: TestContext, config: TwitchConfig, answer: (url: string, options: RequestOptions) => Response | undefined = () => undefined) => {
+  const calls: Call[] = [], opened: FakeSocket[] = [], messages: ChatMessage[] = [], statuses: ChatStatus[] = [];
+  const fetch: Fetch = async (url, options = {}) => {
+    calls.push({ url: String(url), options });
+    return answer(String(url), options) ?? usualAnswer(String(url));
+  };
+  class WebSocket extends FakeSocket {
+    constructor(url: string) { super(url); opened.push(this); }
+  }
+  const adapter = createTwitchAdapter(config, { fetch, WebSocket });
+  t.after(() => adapter.stop());
+  const socket = (index: number): FakeSocket => expected(opened[index], `connection ${index}`);
+  return {
+    adapter, opened, messages, statuses, socket,
+    start: async (): Promise<void> => adapter.start((message) => messages.push(message), (status) => statuses.push(status)),
+    /** Twitch greets the adapter on this connection, and the adapter does what it does then. */
+    async welcome(index: number, id?: string, keepaliveSeconds?: number): Promise<void> {
+      socket(index).receive(twitchWelcome(id, keepaliveSeconds));
+      await flush();
+    },
+    /** The requests to an address with this in it. */
+    callsTo: (part: string): readonly Call[] => calls.filter(({ url }) => url.includes(part)),
+  };
+};
+const SUBSCRIBE = '/eventsub/subscriptions';
+const VALIDATE = '/oauth2/validate';
 
-  assert.equal(opened(0).url, 'wss://eventsub.wss.twitch.tv/ws');
-  opened(0).receive(twitchWelcome());
-  await flush();
+test('Twitch adapter validates the token, subscribes on welcome, then yields chat', async (t) => {
+  const { adapter, messages, statuses, socket, start, welcome, callsTo } = twitchFor(t, { accessToken: 'TOKEN', channel: 'twitch' });
+  await start();
 
-  const subscribe = subscriptionIn(calls);
+  assert.equal(socket(0).url, 'wss://eventsub.wss.twitch.tv/ws');
+  await welcome(0);
+
+  const subscribe = expected(callsTo(SUBSCRIBE)[0], 'a subscription').options;
   assert.equal(subscribe.method, 'POST');
   assert.equal(subscribe.headers?.['Client-Id'], 'CLIENT');
   assert.equal(subscribe.headers?.Authorization, 'Bearer TOKEN');
@@ -133,55 +157,42 @@ test('Twitch adapter validates the token, subscribes on welcome, then yields cha
     condition: { broadcaster_user_id: '12826', user_id: '777' },
     transport: { method: 'websocket', session_id: 'SESSION1' },
   });
-  assert.equal(statuses.at(-1), 'connected');
+  assert.equal(statuses.at(-1)?.status, 'connected');
 
-  opened(0).receive(twitchChatFrame);
+  socket(0).receive(twitchChatFrame);
   assert.deepEqual(messages, [{ platform: 'twitch', userId: '141981764', displayName: 'TwitchDev', text: '!join' }]);
   adapter.stop();
-  assert.equal(opened(0).closed, true);
+  assert.equal(socket(0).closed, true);
 });
 
-test('Twitch adapter defaults to the token owner channel', async () => {
-  FakeSocket.opened = [];
-  const calls: Call[] = [];
-  const adapter = createTwitchAdapter({ accessToken: 'TOKEN' }, { fetch: twitchFetch(calls), WebSocket: FakeSocket });
-  await adapter.start(() => {}, () => {});
-  opened(0).receive(twitchWelcome());
-  await flush();
-  const body: unknown = JSON.parse(String(subscriptionIn(calls).body));
+test('Twitch adapter defaults to the token owner channel', async (t) => {
+  const { start, welcome, callsTo } = twitchFor(t, { accessToken: 'TOKEN' });
+  await start();
+  await welcome(0);
+  const body: unknown = JSON.parse(String(callsTo(SUBSCRIBE)[0]?.options.body));
   assert.equal(at(body, 'condition', 'broadcaster_user_id'), '777');
-  assert.ok(!calls.some((c) => c.url.includes('/helix/users')));
-  adapter.stop();
+  assert.equal(callsTo('/helix/users').length, 0);
 });
 
-test('Twitch adapter follows a reconnect message without subscribing again', async () => {
-  FakeSocket.opened = [];
-  const calls: Call[] = [], messages: ChatMessage[] = [];
-  const adapter = createTwitchAdapter({ accessToken: 'TOKEN' }, { fetch: twitchFetch(calls), WebSocket: FakeSocket });
-  await adapter.start((m) => messages.push(m), () => {});
-  const first = opened(0);
-  first.receive(twitchWelcome());
-  await flush();
+test('Twitch adapter follows a reconnect message without subscribing again', async (t) => {
+  const { messages, socket, start, welcome, callsTo } = twitchFor(t, { accessToken: 'TOKEN' });
+  await start();
+  await welcome(0);
 
-  first.receive({ metadata: { message_type: 'session_reconnect' }, payload: { session: { id: 'SESSION1', status: 'reconnecting', reconnect_url: 'wss://eventsub.wss.twitch.tv/ws?again=1' } } });
-  const second = opened(1);
-  assert.equal(second.url, 'wss://eventsub.wss.twitch.tv/ws?again=1');
-  assert.equal(first.closed, false);
-  second.receive(twitchWelcome('SESSION1'));
-  await flush();
-  assert.equal(first.closed, true);
-  assert.equal(calls.filter((c) => c.url.includes('/eventsub/subscriptions')).length, 1);
+  socket(0).receive({ metadata: { message_type: 'session_reconnect' }, payload: { session: { id: 'SESSION1', status: 'reconnecting', reconnect_url: 'wss://eventsub.wss.twitch.tv/ws?again=1' } } });
+  assert.equal(socket(1).url, 'wss://eventsub.wss.twitch.tv/ws?again=1');
+  assert.equal(socket(0).closed, false);
+  await welcome(1);
+  assert.equal(socket(0).closed, true);
+  assert.equal(callsTo(SUBSCRIBE).length, 1);
 
-  second.receive(twitchChatFrame);
+  socket(1).receive(twitchChatFrame);
   assert.equal(messages.length, 1);
-  adapter.stop();
 });
 
-test('Twitch adapter reports a token without the chat scope', async () => {
-  const statuses: ChatStatus[] = [];
-  const fetch = async () => json({ client_id: 'C', login: 's', user_id: '1', scopes: [] });
-  const adapter = createTwitchAdapter({ accessToken: 'TOKEN' }, { fetch, WebSocket: FakeSocket });
-  await adapter.start(() => {}, (s) => statuses.push(s));
+test('Twitch adapter reports a token without the chat scope', async (t) => {
+  const { statuses, start } = twitchFor(t, { accessToken: 'TOKEN' }, () => json({ client_id: 'C', login: 's', user_id: '1', scopes: [] }));
+  await start();
   assert.equal(statuses.at(-1)?.status, 'error');
   assert.match(detailOf(statuses), /user:read:chat/);
   assert.ok(!JSON.stringify(statuses).includes('TOKEN'));
@@ -194,89 +205,220 @@ const renewable = (log: string[] = []): TokenSource & { readonly log: readonly s
   return { log, get: () => token, refresh: async () => { log.push('refresh'); token = 'NEW'; }, identified: ({ login }) => log.push(`login:${login}`) };
 };
 
-test('Twitch adapter renews a token that would run out before the next hourly check', async () => {
-  FakeSocket.opened = [];
-  const calls: Call[] = [], tokens = renewable();
-  const fetch: Fetch = async (url, options = {}) => {
-    if (String(url).includes('/oauth2/validate')) return json({ client_id: 'CLIENT', login: 'streamer', user_id: '777', scopes: ['user:read:chat'], expires_in: 600 });
-    return twitchFetch(calls)(url, options);
-  };
-  const adapter = createTwitchAdapter({ tokens }, { fetch, WebSocket: FakeSocket });
-  await adapter.start(() => {}, () => {});
-  opened(0).receive(twitchWelcome());
-  await flush();
+test('Twitch adapter renews a token that would run out before the next hourly check', async (t) => {
+  const tokens = renewable();
+  const { start, welcome, callsTo } = twitchFor(t, { tokens }, (url) => (
+    url.includes(VALIDATE) ? json({ client_id: 'CLIENT', login: 'streamer', user_id: '777', scopes: ['user:read:chat'], expires_in: 600 }) : undefined
+  ));
+  await start();
+  await welcome(0);
   assert.deepEqual(tokens.log, ['refresh', 'login:streamer']);
-  assert.equal(subscriptionIn(calls).headers?.Authorization, 'Bearer NEW');
-  adapter.stop();
+  assert.equal(callsTo(SUBSCRIBE)[0]?.options.headers?.Authorization, 'Bearer NEW');
 });
 
-test('Twitch adapter renews the token when Twitch answers 401, then repeats the request', async () => {
-  FakeSocket.opened = [];
-  const calls: Call[] = [], tokens = renewable();
-  const fetch: Fetch = async (url, options = {}) => {
-    if (String(url).includes('/eventsub/subscriptions') && options.headers?.Authorization === 'Bearer OLD') { calls.push({ url: 'rejected' }); return json({}, 401); }
-    return twitchFetch(calls)(url, options);
-  };
-  const statuses: string[] = [];
-  const adapter = createTwitchAdapter({ tokens }, { fetch, WebSocket: FakeSocket });
-  await adapter.start(() => {}, (s) => statuses.push(s.status));
-  opened(0).receive(twitchWelcome());
-  await flush();
+test('Twitch adapter renews the token when Twitch answers 401, then repeats the request', async (t) => {
+  const tokens = renewable();
+  const { statuses, start, welcome } = twitchFor(t, { tokens }, (url, { headers }) => (
+    url.includes(SUBSCRIBE) && headers?.Authorization === 'Bearer OLD' ? json({}, 401) : undefined
+  ));
+  await start();
+  await welcome(0);
   await flush();
   assert.ok(tokens.log.includes('refresh'));
-  assert.equal(statuses.at(-1), 'connected');
-  adapter.stop();
+  assert.equal(statuses.at(-1)?.status, 'connected');
 });
 
-test('Twitch adapter treats a network failure as temporary and does not show the raw error', async () => {
-  const statuses: ChatStatus[] = [];
-  const fetch = async () => { throw new TypeError('fetch failed: secret-looking detail'); };
-  const adapter = createTwitchAdapter({ tokens: renewable() }, { fetch, WebSocket: FakeSocket });
-  await adapter.start(() => {}, (s) => statuses.push(s));
+test('Twitch adapter treats a network failure as temporary and does not show the raw error', async (t) => {
+  const { statuses, start } = twitchFor(t, { tokens: renewable() }, () => { throw new TypeError('fetch failed: secret-looking detail'); });
+  await start();
   assert.equal(statuses.at(-1)?.status, 'connecting');
   assert.match(detailOf(statuses), /could not reach twitch/i);
   assert.ok(!JSON.stringify(statuses).includes('secret-looking'));
-  adapter.stop();
 });
 
-test('Twitch adapter with a pasted token reports a rejected token and stops', async () => {
-  const statuses: ChatStatus[] = [];
-  const adapter = createTwitchAdapter({ accessToken: 'TOKEN' }, { fetch: async () => json({}, 401), WebSocket: FakeSocket });
-  await adapter.start(() => {}, (s) => statuses.push(s));
+test('Twitch adapter with a pasted token reports a rejected token and stops', async (t) => {
+  const { statuses, start } = twitchFor(t, { accessToken: 'TOKEN' }, () => json({}, 401));
+  await start();
   assert.equal(statuses.at(-1)?.status, 'error');
   assert.match(detailOf(statuses), /rejected the access token/);
 });
 
-test('Twitch adapter checks the sign-in and subscribes again when the subscription loses its token', async () => {
-  FakeSocket.opened = [];
-  const calls: Call[] = [], statuses: string[] = [];
-  const adapter = createTwitchAdapter({ tokens: renewable() }, { fetch: twitchFetch(calls), WebSocket: FakeSocket });
-  await adapter.start(() => {}, (s) => statuses.push(s.status));
-  opened(0).receive(twitchWelcome());
+test('Twitch adapter checks the sign-in and subscribes again when the subscription loses its token', async (t) => {
+  const { opened, statuses, socket, start, welcome, callsTo } = twitchFor(t, { tokens: renewable() });
+  await start();
+  await welcome(0);
+  socket(0).receive({ metadata: { message_type: 'revocation' }, payload: { subscription: { status: 'authorization_revoked' } } });
   await flush();
-  opened(0).receive({ metadata: { message_type: 'revocation' }, payload: { subscription: { status: 'authorization_revoked' } } });
-  await flush();
-  assert.equal(opened(0).closed, true);
-  assert.equal(FakeSocket.opened.length, 2);
-  opened(1).receive(twitchWelcome('SESSION2'));
-  await flush();
-  assert.equal(calls.filter((c) => c.url.includes('/eventsub/subscriptions')).length, 2);
-  assert.equal(statuses.at(-1), 'connected');
+  assert.equal(socket(0).closed, true);
+  assert.equal(opened.length, 2);
+  await welcome(1, 'SESSION2');
+  assert.equal(callsTo(SUBSCRIBE).length, 2);
+  assert.equal(statuses.at(-1)?.status, 'connected');
   // A second revocation straight away is not chased in a loop.
-  opened(1).receive({ metadata: { message_type: 'revocation' }, payload: { subscription: { status: 'authorization_revoked' } } });
+  socket(1).receive({ metadata: { message_type: 'revocation' }, payload: { subscription: { status: 'authorization_revoked' } } });
   await flush();
-  assert.equal(statuses.at(-1), 'error');
+  assert.equal(statuses.at(-1)?.status, 'error');
 });
 
-test('Twitch adapter can be stopped and started again', async () => {
-  FakeSocket.opened = [];
-  const statuses: string[] = [];
-  const adapter = createTwitchAdapter({ tokens: renewable() }, { fetch: twitchFetch([]), WebSocket: FakeSocket });
-  await adapter.start(() => {}, () => {});
+test('Twitch adapter can be stopped and started again', async (t) => {
+  const { adapter, statuses, start, welcome } = twitchFor(t, { tokens: renewable() });
+  await start();
   adapter.stop();
-  await adapter.start(() => {}, (s) => statuses.push(s.status));
-  opened(1).receive(twitchWelcome());
-  await flush();
-  assert.equal(statuses.at(-1), 'connected');
+  await start();
+  await welcome(1);
+  assert.equal(statuses.at(-1)?.status, 'connected');
+});
+
+// --- when Twitch goes away: the clock is the test's ---
+
+const SECOND = 1_000;
+const HOUR = 3_600 * SECOND;
+/** Twitch says something at least every 10 seconds, as its welcome here promises. The adapter allows 5 seconds more. */
+const SILENCE_MS = 15 * SECOND;
+const KEEPALIVE = { metadata: { message_type: 'session_keepalive' }, payload: {} };
+const LOST = { status: 'connecting', detail: 'connection lost, retrying' };
+const UNREACHABLE = { status: 'connecting', detail: 'Could not reach Twitch. Trying again.' };
+
+/** Connected to a Twitch that can go away: `network.isUp` says whether it can be reached. */
+const connectedToTwitch = async (t: TestContext) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_000_000 });
+  const network = { isUp: true, isSignedIn: true };
+  const made = twitchFor(t, { accessToken: 'TOKEN' }, (url) => {
+    if (!network.isUp) throw new TypeError('fetch failed');
+    return url.includes(VALIDATE) && !network.isSignedIn ? json({}, 401) : undefined;
+  });
+  await made.start();
+  await made.welcome(0);
+  assert.deepEqual(made.statuses.at(-1), { status: 'connected', detail: '#streamer' });
+  const pass = async (ms: number): Promise<void> => { t.mock.timers.tick(ms); await flush(); };
+  return {
+    ...made,
+    network,
+    pass,
+    /** Lets this much time go by with Twitch saying now and then that it is still there. */
+    async passOnline(ms: number): Promise<void> {
+      for (let left = ms; left > 0; left -= 10 * SECOND) {
+        made.socket(0).receive(KEEPALIVE);
+        await pass(Math.min(left, 10 * SECOND));
+      }
+    },
+  };
+};
+
+test('Twitch closes the connection: the dashboard is told, a second later it is opened again, and chat goes on', async (t) => {
+  const { opened, messages, statuses, socket, welcome, pass } = await connectedToTwitch(t);
+  socket(0).drop();
+  assert.deepEqual(statuses.at(-1), LOST);
+  await pass(SECOND - 1);
+  assert.equal(opened.length, 1, 'not before the second is over');
+  await pass(1);
+  assert.equal(opened.length, 2);
+  await welcome(1, 'SESSION2');
+  assert.deepEqual(statuses.at(-1), { status: 'connected', detail: '#streamer' });
+  socket(1).receive(twitchChatFrame);
+  assert.deepEqual(messages.map(({ text }) => text), ['!join']);
+});
+
+test('Twitch goes silent: after 15 seconds the connection counts as lost, and a new one is opened', async (t) => {
+  const { opened, statuses, socket, welcome, pass } = await connectedToTwitch(t);
+  await pass(SILENCE_MS - 1);
+  assert.equal(statuses.at(-1)?.status, 'connected');
+  await pass(1);
+  assert.deepEqual(statuses.at(-1), LOST);
+  assert.equal(socket(0).closed, true, 'the old one is let go');
+  await pass(SECOND);
+  assert.equal(opened.length, 2);
+  await welcome(1, 'SESSION2');
+  assert.equal(statuses.at(-1)?.status, 'connected');
+});
+
+test('a quiet chat is not a silent Twitch: its sign of life every 10 seconds is enough', async (t) => {
+  const { opened, statuses, passOnline } = await connectedToTwitch(t);
+  await passOnline(5 * 60 * SECOND);
+  assert.equal(opened.length, 1);
+  assert.equal(statuses.at(-1)?.status, 'connected');
+});
+
+test('Twitch cannot be reached three times in a row: the pauses grow, and once it answers chat is connected', async (t) => {
+  const { network, opened, statuses, socket, welcome, callsTo, pass } = await connectedToTwitch(t);
+  // The adapter goes on waiting for a sign of life of a connection that is already lost, and when that time is over it
+  // puts the next try off. With a long time promised, this test sees the pauses alone.
+  await welcome(0, 'SESSION1', 600);
+  network.isUp = false;
+  socket(0).drop();
+  const before = callsTo(VALIDATE).length;
+  for (const [tries, seconds] of [[1, 1], [2, 2], [3, 4]] as const) {
+    await pass(seconds * SECOND - 1);
+    assert.equal(callsTo(VALIDATE).length, before + tries - 1, `try ${tries} waits for ${seconds} s`);
+    await pass(1);
+    assert.equal(callsTo(VALIDATE).length, before + tries, `try ${tries} comes after ${seconds} s`);
+    assert.deepEqual(statuses.at(-1), UNREACHABLE);
+  }
+  assert.equal(opened.length, 1, 'no connection is opened without a checked sign-in');
+  network.isUp = true;
+  await pass(8 * SECOND - 1);
+  assert.equal(opened.length, 1);
+  await pass(1);
+  await welcome(1, 'SESSION2');
+  assert.equal(statuses.at(-1)?.status, 'connected');
+  // The next trouble starts from the shortest pause again.
+  socket(1).drop();
+  await pass(SECOND);
+  assert.equal(opened.length, 3);
+});
+
+test('Twitch cannot be reached when the game starts: it goes on trying, and never waits for more than 30 seconds', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_000_000 });
+  const { statuses, start, callsTo } = twitchFor(t, { accessToken: 'TOKEN' }, () => { throw new TypeError('fetch failed'); });
+  await start();
+  for (const [index, seconds] of [1, 2, 4, 8, 16, 30, 30].entries()) {
+    t.mock.timers.tick(seconds * SECOND - 1);
+    await flush();
+    assert.equal(callsTo(VALIDATE).length, index + 1, `not before ${seconds} s`);
+    t.mock.timers.tick(1);
+    await flush();
+    assert.equal(callsTo(VALIDATE).length, index + 2, `after ${seconds} s`);
+  }
+  assert.deepEqual(statuses.at(-1), UNREACHABLE);
+});
+
+test('the sign-in is checked every hour, as Twitch asks for, and chat goes on meanwhile', async (t) => {
+  const { opened, statuses, callsTo, passOnline } = await connectedToTwitch(t);
+  for (const hours of [1, 2]) {
+    await passOnline(HOUR - SECOND);
+    assert.equal(callsTo(VALIDATE).length, hours, 'not before the hour is over');
+    await passOnline(SECOND);
+    assert.equal(callsTo(VALIDATE).length, hours + 1, `after ${hours} h`);
+  }
+  assert.equal(opened.length, 1);
+  assert.equal(statuses.at(-1)?.status, 'connected');
+});
+
+test('an hourly check that finds the sign-in gone ends the chat and says so', async (t) => {
+  const { network, statuses, socket, passOnline } = await connectedToTwitch(t);
+  network.isSignedIn = false;
+  await passOnline(HOUR);
+  assert.deepEqual(statuses.at(-1), { status: 'error', detail: 'Twitch rejected the access token (expired or invalid).' });
+  assert.equal(socket(0).closed, true);
+});
+
+test('an hourly check that cannot reach Twitch changes nothing, and the next hour it is made again', async (t) => {
+  const { network, opened, statuses, callsTo, passOnline } = await connectedToTwitch(t);
+  network.isUp = false;
+  await passOnline(HOUR);
+  assert.equal(callsTo(VALIDATE).length, 2);
+  assert.deepEqual(statuses.at(-1), { status: 'connected', detail: '#streamer' });
+  network.isUp = true;
+  await passOnline(HOUR);
+  assert.equal(callsTo(VALIDATE).length, 3);
+  assert.equal(opened.length, 1);
+});
+
+test('a chat that was stopped asks Twitch nothing more: no new connection and no hourly check', async (t) => {
+  const { adapter, opened, socket, callsTo, pass } = await connectedToTwitch(t);
   adapter.stop();
+  socket(0).drop();
+  await pass(2 * HOUR);
+  assert.equal(opened.length, 1);
+  assert.equal(callsTo(VALIDATE).length, 1);
 });
