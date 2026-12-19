@@ -8,8 +8,8 @@ import { dirname, join } from 'node:path';
 import { startFakeTwitch, type FakeTerm, type FakeTwitch } from '../dev/fake-twitch.ts';
 import { userSettingsDir } from '../twitch-auth.ts';
 import { runTest, type TestConfig } from '../dev/hidden-votes.ts';
-import { expected, textAt } from '../read.ts';
-import { until } from './helpers.ts';
+import { at, expected, textAt } from '../read.ts';
+import { until, within } from './helpers.ts';
 
 const FAST = { settleMs: 15, takeEffectMs: 5, arriveMs: 150, retryMs: 5, reconnectMs: 5 };
 const VIEWER = { id: '777', name: 'SecondAccount' };
@@ -358,6 +358,114 @@ for (const word of ['!scissors', '!paper', '!rock']) {
   });
 }
 
+/**
+ * A vote typed just before the last word is removed, and a Twitch that is late to tell the app that it holds it: not
+ * until `tell` is called. `onTyped` is called when it was typed, `onClear` before each held message is cleared after that.
+ */
+const lateVote = ({ onTyped = () => {}, onClear = () => undefined }: { onTyped?(): void; onClear?(): Response | undefined } = {}) => {
+  let isTyped = false;
+  let tell = (): void => {};
+  class WebSocket extends fake.WebSocket {
+    override receive(frame: unknown): void {
+      if (isTyped && at(frame, 'metadata', 'subscription_type') === 'automod.message.hold') tell = () => super.receive(frame);
+      else super.receive(frame);
+    }
+  }
+  const fetch: TestConfig['fetch'] = async (url, init) => {
+    const last = fake.terms.length === 1 ? fake.terms[0] : undefined;
+    if (!isTyped && init.method === 'DELETE' && last && String(url).includes(last.id)) {
+      isTyped = true;
+      fake.type(last.text, VIEWER);
+      onTyped();
+    }
+    return (isTyped && String(url).includes('automod/message') && onClear()) || fake.fetch(url, init);
+  };
+  const tellOnce = (): void => { const now = tell; tell = () => {}; now(); };
+  return { config: { fetch, WebSocket }, tell: tellOnce };
+};
+const stillHeld = (): number => [...fake.held.values()].filter((state) => state === 'held').length;
+const cleanUpIn = (result: string): string => expected(result.match(/^Clean-up: .*$/m)?.[0], 'what the result says about the clean-up');
+/** The place Twitch's help gives for held messages. */
+const WHERE_TO_LOOK = /AutoMod Queue in Mod View/;
+
+test('a vote typed during the clean-up whose notice comes late is cleared too', async () => {
+  const vote = lateVote({ onTyped: () => { setTimeout(() => vote.tell(), 50); } });
+  const { ok, result } = await start({ config: { ...vote.config, timing: { ...FAST, takeEffectMs: 400 } } }).done;
+  assert.equal(ok, true);
+  assert.equal(fake.held.size, 8, 'the seven of the test, and the late one');
+  assert.match(result, /the test's words are gone/);
+  assertNothingLeft();
+});
+
+test('a notice that comes while another held message is being cleared is not missed', async () => {
+  const vote = lateVote({ onClear: () => { vote.tell(); return undefined; } });
+  const { ok } = await start({ config: vote.config }).done;
+  assert.equal(ok, true);
+  assert.equal(fake.held.size, 8);
+  assertNothingLeft();
+});
+
+test('a notice that comes after the wait: the result does not say all is clean, and says where to look', async () => {
+  const vote = lateVote();
+  const { result } = await start({ config: vote.config }).done;
+  vote.tell();
+  assert.equal(stillHeld(), 1);
+  assert.match(cleanUpIn(result), WHERE_TO_LOOK);
+});
+
+test('with no vote typed the clean-up listens once for late notices, and then ends', async () => {
+  let goneAt = NaN, endedAt = NaN;
+  const watching: TestConfig['fetch'] = (url, init) => {
+    if (init.method === 'DELETE') goneAt = performance.now();
+    if (String(url).includes('/revoke')) endedAt = performance.now();
+    return fake.fetch(url, init);
+  };
+  const { done, output } = start({ config: { fetch: watching, timing: { ...FAST, takeEffectMs: 100, arriveMs: 60_000 } } });
+  const { ok, result } = await within(done, 'the clean-up to end');
+  assert.equal(ok, true);
+  assert.ok(endedAt - goneAt >= 100, `it listened for ${endedAt - goneAt} ms`);
+  assert.equal(output.filter((text) => /I listen .* more/.test(text)).length, 1);
+  assert.match(cleanUpIn(result), WHERE_TO_LOOK, 'Twitch has no list of held messages, so it cannot know');
+  assertNothingLeft();
+});
+
+test('a held message that cannot be cleared is named, with where to look, and the next start clears it', async () => {
+  let isBroken = true;
+  const vote = lateVote({ onTyped: () => { setImmediate(() => vote.tell()); }, onClear: () => (isBroken ? new Response('{}', { status: 500 }) : undefined) });
+  const { done, output } = start({ config: vote.config });
+  const { ok, result } = await done;
+  assert.equal(ok, false);
+  assert.deepEqual(texts(), []);
+  assert.match(cleanUpIn(result), /NOT DONE/);
+  assert.match(cleanUpIn(result), WHERE_TO_LOOK);
+  assert.doesNotMatch(result + output.join('\n'), /still blocked|still be in your blocked terms/i, 'the words are gone');
+  assert.equal(output.filter((text) => /I listen .* more/.test(text)).length, 1, 'another try does not listen again');
+  assert.equal(stillHeld(), 1);
+
+  isBroken = false;
+  assert.equal((await start().done).ok, true);
+  assertNothingLeft();
+});
+
+test('a connection lost during the clean-up: the result says that a held message may be left, and where to look', async () => {
+  const { config } = lateVote({ onTyped: () => expected(fake.sockets.at(-1), 'a connection').drop() });
+  const { result } = await start({ config }).done;
+  assert.equal(stillHeld(), 1);
+  assert.match(cleanUpIn(result), /not listening to Twitch all the time/);
+  assert.match(cleanUpIn(result), WHERE_TO_LOOK);
+});
+
+test('after a crash nobody knows which messages were held since: the next start says where to look', async () => {
+  const left = fake.addTerm('!rock');
+  fake.type('!rock', VIEWER); // nobody is listening
+  writeFileSync(noteFile, JSON.stringify({ channel: '4242', terms: [{ text: '!rock', askedAt: Date.now(), id: left.id }], held: [] }));
+  const { done, output } = start();
+  await done;
+  assert.equal(stillHeld(), 1);
+  const about = expected(output.find((text) => /the last run are gone/.test(text)), 'what it says about the last run');
+  assert.match(about, WHERE_TO_LOOK);
+});
+
 test('a held message the test did not ask for is not cleared, also when a test account sent it', async () => {
   fake.addTerm('spoiler');
   const run = start({ answers: [[/Can you see/, () => { fake.type('a spoiler', VIEWER); fake.type('I say !paper', VIEWER); return 'n'; }]] });
@@ -378,6 +486,7 @@ test('if Twitch cannot be reached for the clean-up, the words are named and the 
   const run = start({ answers: [[/Can you see/, (_, { stop }) => { fake.down = true; stop(); throw new Error('Stopped.'); }]] });
   assert.equal((await run.done).ok, false);
   assert.match(run.output.join('\n'), /!rock[^]*blocked terms/i);
+  assert.match(run.output.join('\n'), WHERE_TO_LOOK, 'the held vote was not cleared either');
   assert.equal(existsSync(noteFile), true);
   fake.down = false;
   assert.equal((await start().done).ok, true);
