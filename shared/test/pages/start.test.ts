@@ -56,10 +56,19 @@ function npmStart(t: TestContext, settings: Readonly<Record<string, string>> = {
   t.after(stop);
   return {
     stop,
-    ended,
     /** The lines of the game. The lines npm puts before them start with ">". */
     lines: (): string[] => printed.split('\n').filter((line) => line !== '' && !line.startsWith('>')),
     complaints: (): string => complained,
+    /** Waits until the start has stopped by itself, and answers its exit code. A game that does start ends the wait too. */
+    async hasRefused(): Promise<number | null> {
+      for (const end = performance.now() + START_LIMIT_MS; npm.exitCode === null;) {
+        assert.ok(!printed.includes('/overlay\n'), 'the game started');
+        assert.ok(performance.now() < end, 'the start neither stopped nor got to the game');
+        await new Promise((resolve) => { setTimeout(resolve, 50); });
+      }
+      await ended; // only then is everything it printed here
+      return npm.exitCode;
+    },
     /** Waits until the game says that it is there. */
     async isRunning(): Promise<void> {
       for (const end = performance.now() + START_LIMIT_MS; performance.now() < end;) {
@@ -81,6 +90,8 @@ async function stateOf(base: string): Promise<string> {
 }
 
 test('a fresh clone starts with one command, and the next start keeps the settings and installs and builds nothing', { timeout: 2 * START_LIMIT_MS }, async (t) => {
+  // Fresh, also when another test has started the game here before.
+  for (const made of ['node_modules', 'dist', '.streamdaddy-settings.json']) rmSync(join(copy, made), { recursive: true, force: true });
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   writeFileSync(join(copy, '.env'), `PORT=${port}\nMAX_PLAYERS=9\n`);
@@ -115,15 +126,20 @@ test('a fresh clone starts with one command, and the next start keeps the settin
   });
 });
 
+const notWhole = (setting: string, value: string) => [setting, value, `${setting} must be a whole number, got "${value}".`] as const;
+const badPlayerLimit = (value: string) => ['MAX_PLAYERS', value, 'MAX_PLAYERS: The player limit must be 0 (no limit) or a whole number from 2 to 1000.'] as const;
 for (const [setting, value, message] of [
-  ['PORT', 'abc', 'PORT must be a whole number, got "abc".'],
-  ['PORT', '47.5', 'PORT must be a whole number, got "47.5".'],
-  ['MAX_PLAYERS', '1', 'MAX_PLAYERS: The player limit must be 0 (no limit) or a whole number from 2 to 1000.'],
-] as const) {
-  test(`with ${setting}=${value} the start stops and says what is wrong`, { timeout: START_LIMIT_MS }, async (t) => {
-    const start = npmStart(t, { PORT: String(await freePort()), [setting]: value });
+  notWhole('PORT', 'abc'), notWhole('PORT', '47.5'), notWhole('PORT', '-1'),
+  notWhole('MAX_PLAYERS', 'abc'), notWhole('MAX_PLAYERS', '2.5'), notWhole('MAX_PLAYERS', '-1'), badPlayerLimit('1'), badPlayerLimit('1001'),
+  notWhole('SEED', 'abc'), notWhole('SEED', '1.5'), notWhole('SEED', '-2'),
+]) {
+  test(`with ${setting}=${value} in .env the start stops and says what is wrong`, { timeout: START_LIMIT_MS }, async (t) => {
+    const settings = { PORT: String(await freePort()), [setting]: value };
+    writeFileSync(join(copy, '.env'), Object.entries(settings).map(([name, text]) => `${name}=${text}\n`).join(''));
+    t.after(() => writeFileSync(join(copy, '.env'), ''));
+    const start = npmStart(t);
 
-    const [code] = await start.ended;
+    const code = await start.hasRefused();
 
     assert.equal(code, 1);
     assert.ok(start.complaints().includes(`Could not start: ${message}\n`), start.complaints());
