@@ -14,15 +14,13 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../../../shared/server.ts';
 import { createYouTubeAdapter, LAST_WAIT_SECONDS } from '../../../shared/adapters/youtube.ts';
-import { startFakeYouTube, typingInto } from '../../../shared/dev/fake-youtube.ts';
+import { startFakeYouTube } from '../../../shared/dev/fake-youtube.ts';
 import { at, expected } from '../../../shared/read.ts';
-import { publicState } from '../../../shared/ui/stream.ts';
+import { firstMessage, HAND_WORDS, stateIn, tick, TOKEN, typingTo, until } from '../../../shared/test/helpers.ts';
 import type { StateOf } from '../../../shared/messages.ts';
 import type { Result } from '../types.ts';
 
-const TOKEN = 'test-token';
 const YOUTUBE_KEY = 'SECRET-YOUTUBE-KEY';
-const HAND_WORDS = /rock|paper|scissors/i;
 const SECOND = 1000;
 
 /** A message of the public event stream, without the id of the run. */
@@ -32,23 +30,12 @@ type Hands = readonly [ann: string, bob: string, cy: string, dee: string, deeAga
 /** The streamer's picks during the vote and during the lock. */
 interface Picks { readonly vote?: string; readonly lock?: string }
 
-/** The first message in what the event stream sent. */
-const messageIn = (text: string) => publicState(JSON.parse(expected(text.match(/^data: (.*)$/m)?.[1], 'a message')));
-
-const until = async (check: () => boolean | Promise<boolean>, what: string): Promise<void> => {
-  for (let i = 0; i < 400; i++) {
-    if (await check()) return;
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  assert.fail(`timed out waiting for ${what}`);
-};
-
 /** The real YouTube reader connected to a stand-in for YouTube's chat. `type()` comes back when the message has reached the game. */
 async function realYouTube() {
   const fake = await startFakeYouTube();
-  const sleep = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 1));
+  const sleep = (): Promise<void> => tick(1);
   const adapter = createYouTubeAdapter({ apiKey: YOUTUBE_KEY, videoId: 'VID' }, { apiUrl: fake.apiUrl, sleep });
-  const type = typingInto(fake, adapter);
+  const type = typingTo(fake, adapter);
   /** Comes back when this many connections were opened and counted. Finding the chat costs 1 unit and each connection 5. */
   const opened = (count: number): Promise<void> => until(() => adapter.quota().used === 1 + 5 * count, `connection ${count} to YouTube chat`);
   return { fake, adapter, type, opened };
@@ -75,7 +62,7 @@ async function recordEvents(base: string) {
       // bootId is a random id for this run of the server, there so the dashboard reloads after a restart.
       // It is made before any vote exists. Everything else, the server's time stamp included, is compared.
       return received.split('\n\n').filter(Boolean).map((frame) => {
-        const state = messageIn(frame);
+        const state = stateIn(frame);
         if (state.game !== 'rps') throw new Error('Expected a message of rock paper scissors.');
         const { bootId, ...message } = state;
         assert.equal(typeof bootId, 'string');
@@ -114,12 +101,7 @@ async function recordRound(t: TestContext, hands: Hands, splits?: Record<string,
     assert.equal(res.status, 200, path);
   };
   const say = async (name: string, side: string, text: string): Promise<void> => (youtube && side === 'youtube' ? youtube.type(name, text) : send('sim-say', { name, side, text }));
-  const connected = async (): Promise<boolean> => {
-    const one = expected((await fetch(`${base}/events`)).body, 'an event stream').getReader();
-    const { value } = await one.read();
-    await one.cancel();
-    return messageIn(new TextDecoder().decode(value)).chats.some((chat) => chat.platform === 'youtube' && chat.status === 'connected');
-  };
+  const connected = async (): Promise<boolean> => stateIn(await firstMessage(base)).chats.some((chat) => chat.platform === 'youtube' && chat.status === 'connected');
   const ask = (path: string, token: string | null, body: object = {}): Promise<Response> => fetch(`${base}/api/${path}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...(token && { 'X-Control-Token': token }) }, body: JSON.stringify(body),
   });

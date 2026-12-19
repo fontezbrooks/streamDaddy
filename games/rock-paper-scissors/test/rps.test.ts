@@ -2,49 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRps, checkSettings, STREAMER, DEFAULT_SETTINGS, MAX_EMPTY_COUNTDOWNS, REVEAL_MS, REPLAY_VOTE_MS, WINNER_PAUSE_MS } from '../rps.ts';
 import { expected } from '../../../shared/read.ts';
-import type { ChatMessage } from '../../../shared/types.ts';
-import type { Result, RpsState } from '../types.ts';
-
-const T0 = 1_000_000;
-const JOIN_MS = DEFAULT_SETTINGS.joinSeconds * 1000;
-const VOTE_MS = DEFAULT_SETTINGS.voteSeconds * 1000;
-const GRACE_MS = DEFAULT_SETTINGS.graceSeconds * 1000;
-const HAND_WORDS = /rock|paper|scissors/i;
-
-type Game = ReturnType<typeof createRps>;
-type Options = Parameters<typeof createRps>[0];
-/** What someone types in a round. */
-type Line = readonly [userId: string, text: string, platform?: string];
-
-/** What a test needs to be there: the result and the notice. */
-const resultOf = (game: Game): Result => expected(game.state.result, 'a result');
-const noticeOf = (game: Game): string => expected(game.state.notice, 'a notice');
-
-const chat = (userId: string, text: string, platform = 'twitch'): ChatMessage => ({ platform, userId, displayName: userId, text });
-
-/** A match in its vote, with one joined player on each side. `at` is the time the vote opened. */
-const inVote = (options: Options = {}): { game: Game; at: number } => {
-  const game = createRps({ seed: 1, ...options });
-  game.openJoining(T0);
-  game.handleChat(chat('tess', '!join', 'twitch'), T0);
-  game.handleChat(chat('yuri', '!join', 'youtube'), T0);
-  game.tick(T0 + JOIN_MS);
-  return { game, at: T0 + JOIN_MS };
-};
-
-/** Runs the clock from the open vote to the reveal. Returns the time of the reveal. */
-const toReveal = (game: Game, at: number, voteMs = VOTE_MS): number => {
-  game.tick(at + voteMs);
-  game.tick(at + voteMs + GRACE_MS);
-  return at + voteMs + GRACE_MS;
-};
-
-const playRound = (votes: readonly Line[], options?: Options): { game: Game; revealedAt: number } => {
-  const { game, at } = inVote(options);
-  for (const [userId, text, platform] of votes) game.handleChat(chat(userId, text, platform), at + 1000);
-  const revealedAt = toReveal(game, at);
-  return { game, revealedAt };
-};
+import { chat, GRACE_MS, HAND_WORDS, inVote, JOIN_MS, noticeOf, playRound, resultOf, T0, toReveal, VOTE_MS, type Line } from '../../../shared/test/helpers.ts';
+import type { RpsState } from '../types.ts';
 
 // --- joining ---
 

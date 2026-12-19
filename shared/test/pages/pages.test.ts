@@ -8,11 +8,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type Page, type Route } from 'playwright-core';
+import { at } from '../../read.ts';
 import { createApp } from '../../server.ts';
+import { firstMessage, tick, TOKEN, until } from '../helpers.ts';
 import { sameAsRecorded } from '../recorded.ts';
 import { look } from './look.ts';
 
-const TOKEN = 'test-token';
 const LIMIT_MS = 15_000;
 /** Two looks at a page this far apart that are the same: it has drawn everything. */
 const SETTLE_MS = 60;
@@ -33,18 +34,6 @@ let browser: Browser;
 before(async () => { browser = await chromium.launch({ channel: 'chrome' }); });
 after(() => browser.close());
 
-const wait = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
-
-async function until(check: () => boolean | Promise<boolean>, what: string): Promise<void> {
-  for (const end = performance.now() + LIMIT_MS; performance.now() < end; await wait(20)) if (await check()) return;
-  assert.fail(`timed out waiting for ${what}`);
-}
-
-/** Reads one value out of a message of the server. */
-const at = (value: unknown, ...path: string[]): unknown => (
-  path.reduce<unknown>((inside, name) => (typeof inside === 'object' && inside !== null ? Object.getOwnPropertyDescriptor(inside, name)?.value : undefined), value)
-);
-
 /** A server of its own for one test, with the built pages unless `pagesDir` names another folder. */
 async function serve(t: TestContext, { port = 0, settingsFile, pagesDir }: { port?: number; settingsFile?: string; pagesDir?: string } = {}) {
   const app = createApp({ token: TOKEN, seed: 3, ...(settingsFile && { settingsFile }), ...(pagesDir && { pagesDir }) });
@@ -52,12 +41,7 @@ async function serve(t: TestContext, { port = 0, settingsFile, pagesDir }: { por
   t.after(() => app.close());
   const base = `http://127.0.0.1:${app.port}`;
   /** The newest message of the public stream. Without its time it is the same for everyone who asks. */
-  const newest = async (): Promise<string> => {
-    const reader = (await fetch(`${base}/events`)).body?.getReader();
-    const { value } = await reader?.read() ?? {};
-    await reader?.cancel();
-    return /^data: (.*)$/m.exec(new TextDecoder().decode(value))?.[1]?.replace(/"now":\d+/, '"now":0') ?? '';
-  };
+  const newest = async (): Promise<string> => /^data: (.*)$/m.exec(await firstMessage(base))?.[1]?.replace(/"now":\d+/, '"now":0') ?? '';
   return {
     app,
     base,
@@ -122,7 +106,7 @@ async function settled(page: Page, server: Server): Promise<string[]> {
   await page.waitForFunction(({ newest, title: wanted }) => document.documentElement.dataset.newest === newest && new RegExp(wanted).test(document.title), { newest: await server.newest(), title });
   let last = await look(page);
   for (;;) {
-    await wait(SETTLE_MS);
+    await tick(SETTLE_MS);
     const now = await look(page);
     if (now.join('\n') === last.join('\n')) return now;
     last = now;
