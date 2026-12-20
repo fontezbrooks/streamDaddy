@@ -4,15 +4,16 @@
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { typingInto } from '../dev/fake-youtube.ts';
 import { createApp, type AppOptions } from '../server.ts';
-import { expected, messageOf, textAt } from '../read.ts';
+import { at, expected, messageOf, textAt } from '../read.ts';
 import { publicState } from '../ui/stream.ts';
 import { createRps, DEFAULT_SETTINGS } from '../../games/rock-paper-scissors/rps.ts';
 import type { PublicState, StateOf } from '../messages.ts';
-import type { ChatAdapter, ChatMessage, ChatStatus, RealChat } from '../types.ts';
+import type { Answer, ChatAdapter, ChatMessage, ChatStatus, Fetch, RealChat } from '../types.ts';
 import type { Result } from '../../games/rock-paper-scissors/types.ts';
 
 // --- waiting ---
@@ -66,6 +67,36 @@ export const reasonOf = async (res: Response): Promise<string> => errorOf(await 
 /** What the dashboard was told last about a chat. */
 export const detailOf = (statuses: readonly ChatStatus[]): string => expected(statuses.at(-1)?.detail, 'a detail');
 export const json = (body: unknown, status = 200): Response => Response.json(body, { status });
+
+// --- a service that does not answer ---
+
+/** The limit for a request in a test that waits for it to be over. */
+export const SHORT_MS = 60;
+/** The ways a service leaves a request open for ever: the status it sends before it stops, or none. */
+export const WAYS_TO_HANG: readonly (readonly [what: string, status?: number])[] = [
+  ['never answers'],
+  ['stops in the middle of its answer', 200],
+];
+
+/**
+ * A service that can hang: while `network.hangs` every request is taken and left open, with a status after the headers
+ * and the start of the body. `asked` has the paths of those. At other times `well` answers, and has all the time it
+ * needs: a busy computer must not run into the short limit of a test. Make it before anything that cleans up by sending
+ * a request: it ends first, and then nothing hangs.
+ */
+export async function serviceThatHangs(t: TestContext, status?: number) {
+  const server = http.createServer((req, res) => { if (status) res.writeHead(status, { 'Content-Type': 'application/json' }).write('{"message":'); });
+  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const network = { hangs: false };
+  const asked: string[] = [];
+  const fetchOr = <Given extends Answer>(well: Fetch<Given>): Fetch<Given | Response> => (url, { signal, ...options }) => {
+    if (!network.hangs) return well(url, options);
+    asked.push(new URL(url).pathname);
+    return fetch(`http://127.0.0.1:${at(server.address(), 'port')}`, { ...options, ...(signal && { signal }) });
+  };
+  return { network, asked, fetchOr };
+}
 
 // --- the server ---
 

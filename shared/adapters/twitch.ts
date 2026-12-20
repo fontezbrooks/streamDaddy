@@ -1,4 +1,5 @@
 import { at, expected, listAt, textAt } from '../read.ts';
+import { REQUEST_MS } from '../request-limit.ts';
 import type { Answer, ChatAdapter, ChatMessage, ChatStatus, Fetch, RequestOptions, Socket, SocketClass } from '../types.ts';
 
 // Twitch's preferred way to read chat: EventSub over WebSocket with a user
@@ -54,7 +55,7 @@ export interface TwitchConfig {
   channel?: string;
 }
 /** Replaceable for tests. */
-export interface TwitchDeps { fetch?: Fetch; WebSocket?: SocketClass; now?: () => number }
+export interface TwitchDeps { fetch?: Fetch; WebSocket?: SocketClass; now?: () => number; /** For every request. */ limitMs?: number }
 /** Whose token it is, and the channel whose chat is read. */
 interface Identity { clientId: string; userId: string; broadcasterId: string; login: string }
 
@@ -62,6 +63,7 @@ export function createTwitchAdapter({ accessToken, channel, tokens = { get: () =
   const fetchFn: Fetch = deps.fetch ?? globalThis.fetch;
   const Socket: SocketClass = deps.WebSocket ?? globalThis.WebSocket;
   const now = deps.now ?? Date.now;
+  const limitMs = deps.limitMs ?? REQUEST_MS;
   const retired = new WeakSet<Socket>();
   let onMessage: (message: ChatMessage) => void = () => {};
   let onStatus: (status: ChatStatus) => void = () => {};
@@ -104,7 +106,10 @@ export function createTwitchAdapter({ accessToken, channel, tokens = { get: () =
     return request(tokens.get());
   }
 
-  const helix = (clientId: string, path: string, init: RequestOptions = {}): Promise<Answer> => call((token) => fetchFn(`${HELIX_URL}/${path}`, {
+  // Each try has its own limit, and it covers reading the answer.
+  const ask = (url: string, init: RequestOptions): Promise<Answer> => fetchFn(url, { ...init, signal: AbortSignal.timeout(limitMs) });
+
+  const helix = (clientId: string, path: string, init: RequestOptions = {}): Promise<Answer> => call((token) => ask(`${HELIX_URL}/${path}`, {
     ...init,
     headers: { ...init.headers, Authorization: `Bearer ${token}`, 'Client-Id': clientId },
   }));
@@ -112,7 +117,7 @@ export function createTwitchAdapter({ accessToken, channel, tokens = { get: () =
   // Twitch requires this check at start and every hour. Throws a FatalError when the
   // streamer must act, and a plain error when trying again later may work.
   async function identify(): Promise<Identity> {
-    const response = await call((token) => fetchFn(VALIDATE_URL, { headers: { Authorization: `OAuth ${token}` } }));
+    const response = await call((token) => ask(VALIDATE_URL, { headers: { Authorization: `OAuth ${token}` } }));
     if (response.status === 401) throw new FatalError('Twitch rejected the access token (expired or invalid).');
     if (!response.ok) throw new Error(`validate answered HTTP ${response.status}`);
     const token = await response.json();
@@ -192,7 +197,8 @@ export function createTwitchAdapter({ accessToken, channel, tokens = { get: () =
     socket.onmessage = (message) => {
       let frame: unknown;
       try { frame = JSON.parse(String(message.data)); } catch { return; }
-      handle(socket, frame, carriesSubscriptions).catch(recover);
+      // A request can run out after its connection is gone. Then the next try is planned already, or has got through.
+      handle(socket, frame, carriesSubscriptions).catch((error: unknown) => { if (socket === current) recover(error); });
     };
     socket.onclose = () => {
       if (stopped || retired.has(socket)) return;

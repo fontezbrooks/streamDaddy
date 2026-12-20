@@ -1,9 +1,9 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSimulator } from '../adapters/simulator.ts';
-import { createTwitchAdapter, parseTwitchFrame, type TokenSource, type TwitchConfig } from '../adapters/twitch.ts';
+import { createTwitchAdapter, parseTwitchFrame, type TokenSource, type TwitchConfig, type TwitchDeps } from '../adapters/twitch.ts';
 import { at, expected } from '../read.ts';
-import { detailOf, json } from './helpers.ts';
+import { detailOf, json, serviceThatHangs, SHORT_MS, until, WAYS_TO_HANG } from './helpers.ts';
 import type { ChatMessage, ChatStatus, Fetch, RequestOptions } from '../types.ts';
 
 /** Everything that was already on its way has happened. */
@@ -114,7 +114,7 @@ const usualAnswer = (url: string): Response => {
  * The real adapter, and a Twitch whose answers and connections are the test's. `answer` can step in for the usual
  * answer to a request.
  */
-const twitchFor = (t: TestContext, config: TwitchConfig, answer: (url: string, options: RequestOptions) => Response | undefined = () => undefined) => {
+const twitchFor = (t: TestContext, config: TwitchConfig, answer: (url: string, options: RequestOptions) => Response | Promise<Response> | undefined = () => undefined, deps: TwitchDeps = {}) => {
   const calls: Call[] = [], opened: FakeSocket[] = [], messages: ChatMessage[] = [], statuses: ChatStatus[] = [];
   const fetch: Fetch = async (url, options = {}) => {
     calls.push({ url: String(url), options });
@@ -123,7 +123,7 @@ const twitchFor = (t: TestContext, config: TwitchConfig, answer: (url: string, o
   class WebSocket extends FakeSocket {
     constructor(url: string) { super(url); opened.push(this); }
   }
-  const adapter = createTwitchAdapter(config, { fetch, WebSocket });
+  const adapter = createTwitchAdapter(config, { fetch, WebSocket, ...deps });
   t.after(() => adapter.stop());
   const socket = (index: number): FakeSocket => expected(opened[index], `connection ${index}`);
   return {
@@ -455,4 +455,76 @@ test('a chat that was stopped asks Twitch nothing more: no new connection and no
   await pass(2 * HOUR);
   assert.equal(opened.length, 1);
   assert.equal(callsTo(VALIDATE).length, 1);
+});
+
+// --- when Twitch takes a request and then hangs ---
+
+const USERS = '/helix/users';
+
+/** The chat of another channel, so that all three requests are made, with a short limit and a Twitch that hangs at `stuck.at`. */
+const twitchStuckAt = async (t: TestContext, part: string, status?: number, config: TwitchConfig = { accessToken: 'TOKEN', channel: 'twitch' }) => {
+  const stuck = { at: part };
+  const { network, fetchOr } = await serviceThatHangs(t, status);
+  network.hangs = true;
+  const hang = fetchOr<Response>(async () => { throw new Error('it hangs all the time'); });
+  return { ...twitchFor(t, config, (url, options) => (stuck.at && url.includes(stuck.at) ? hang(url, options) : undefined), { limitMs: SHORT_MS }), stuck };
+};
+
+for (const [what, status] of WAYS_TO_HANG) {
+  for (const [request, part] of [['the check of the sign-in', VALIDATE], ['the search for the channel', USERS]] as const) {
+    test(`Twitch ${what} at ${request}: the dashboard is told, and the next try gets through`, async (t) => {
+      const { opened, statuses, stuck, start, welcome } = await twitchStuckAt(t, part, status);
+      void start();
+      await until(() => statuses.length > 1, 'word of the trouble');
+      assert.deepEqual(statuses.at(-1), UNREACHABLE);
+      assert.equal(opened.length, 0);
+      stuck.at = '';
+      await until(() => opened.length === 1, 'a connection');
+      await welcome(0);
+      assert.deepEqual(statuses.at(-1), { status: 'connected', detail: '#twitch' });
+    });
+  }
+}
+
+test('Twitch never answers when the chat is subscribed to: the connection is given up and the next one gets through', async (t) => {
+  const { opened, statuses, stuck, socket, start, welcome, callsTo } = await twitchStuckAt(t, SUBSCRIBE);
+  await start();
+  await welcome(0);
+  await until(() => socket(0).closed, 'the end of the connection');
+  assert.deepEqual(statuses.at(-1), UNREACHABLE);
+  stuck.at = '';
+  await until(() => opened.length === 2, 'a new connection');
+  await welcome(1, 'SESSION2');
+  assert.equal(callsTo(SUBSCRIBE).length, 2);
+  assert.deepEqual(statuses.at(-1), { status: 'connected', detail: '#twitch' });
+});
+
+// Here the streamer disconnects and connects again. Twitch closing a connection that nothing is subscribed to, which it
+// does after about as long as the limit, leads to the same.
+test('a subscription that hangs on a connection that is gone does not take the new connection with it', async (t) => {
+  const { adapter, opened, statuses, stuck, socket, start, welcome, callsTo } = await twitchStuckAt(t, SUBSCRIBE);
+  await start();
+  await welcome(0);
+  stuck.at = '';
+  adapter.stop();
+  await start();
+  await welcome(1, 'SESSION2');
+  const { signal } = expected(callsTo(SUBSCRIBE)[0], 'the first subscription').options;
+  await until(() => expected(signal, 'a limit').aborted, 'the limit');
+  await new Promise((resolve) => { setTimeout(resolve, 20); });
+  assert.equal(socket(1).closed, false);
+  assert.equal(opened.length, 2);
+  assert.deepEqual(statuses.at(-1), { status: 'connected', detail: '#twitch' });
+});
+
+test('the limit is for requests: a chat that is connected stays connected when it is long over', async (t) => {
+  const { messages, statuses, socket, start, welcome, callsTo } = await twitchStuckAt(t, '');
+  await start();
+  await welcome(0);
+  const { signal } = expected(callsTo(SUBSCRIBE)[0], 'the subscription').options;
+  await until(() => expected(signal, 'a limit').aborted, 'the limit');
+  socket(0).receive(twitchChatFrame);
+  assert.equal(socket(0).closed, false);
+  assert.equal(statuses.at(-1)?.status, 'connected');
+  assert.equal(messages.length, 1);
 });
