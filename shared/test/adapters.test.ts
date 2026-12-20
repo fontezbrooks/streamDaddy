@@ -1,5 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import http from 'node:http';
 import { createSimulator } from '../adapters/simulator.ts';
 import { createTwitchAdapter, parseTwitchFrame, type TokenSource, type TwitchConfig, type TwitchDeps } from '../adapters/twitch.ts';
 import { at, expected } from '../read.ts';
@@ -527,4 +529,219 @@ test('the limit is for requests: a chat that is connected stays connected when i
   assert.equal(socket(0).closed, false);
   assert.equal(statuses.at(-1)?.status, 'connected');
   assert.equal(messages.length, 1);
+});
+
+// --- when the chat connection does not get as far as Twitch's greeting ---
+
+/** How long Twitch has for its greeting, from the start of opening. */
+const WELCOME_MS = 10 * SECOND;
+const CHAT_ADDRESS = 'wss://eventsub.wss.twitch.tv/ws';
+const MOVE = { metadata: { message_type: 'session_reconnect' }, payload: { session: { id: 'SESSION1', status: 'reconnecting', reconnect_url: `${CHAT_ADDRESS}?again=1` } } };
+
+/** The start of a chat, with the clock in the hands of the test: the first connection is being opened, and nobody has greeted it. */
+const openingTwitch = async (t: TestContext) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_000_000 });
+  const made = twitchFor(t, { accessToken: 'TOKEN' });
+  await made.start();
+  assert.equal(made.opened.length, 1);
+  return { ...made, pass: async (ms: number): Promise<void> => { t.mock.timers.tick(ms); await flush(); } };
+};
+
+/** A text frame as a server sends it. */
+const textFrame = (data: unknown): Buffer => {
+  const text = Buffer.from(JSON.stringify(data));
+  assert.ok(text.length > 125 && text.length < 65_536, 'the length fits in two bytes');
+  return Buffer.concat([Buffer.from([0x81, 126, text.length >> 8, text.length & 255]), text]);
+};
+
+/**
+ * A real server for real chat connections. The first one it leaves waiting: with no answer at all, or with a handshake
+ * and no greeting. `ended` says that the adapter let go of it. The next ones get a handshake, a greeting and a chat message.
+ */
+const chatServerThatHangs = async (t: TestContext, shakesHands: boolean) => {
+  const first = { came: false, ended: false };
+  const server = http.createServer();
+  server.on('upgrade', (req, socket) => {
+    t.after(() => socket.destroy());
+    const isFirst = !first.came;
+    first.came = true;
+    const end = (): void => { if (isFirst) first.ended = true; };
+    socket.on('data', end).on('end', end).on('error', end);
+    if (isFirst && !shakesHands) return;
+    const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    if (!isFirst) socket.write(Buffer.concat([textFrame(twitchWelcome()), textFrame(twitchChatFrame)]));
+  });
+  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => server.close());
+  const address = `ws://127.0.0.1:${at(server.address(), 'port')}`;
+  return { first, WebSocket: class extends WebSocket { constructor() { super(address); } } };
+};
+
+for (const [what, shakesHands] of [['never answers the handshake', false], ['answers the handshake and never greets', true]] as const) {
+  test(`Twitch ${what}: the chat connection is given up, the dashboard is told, and the next one gets through`, async (t) => {
+    const { first, WebSocket } = await chatServerThatHangs(t, shakesHands);
+    const { messages, statuses, start } = twitchFor(t, { accessToken: 'TOKEN' }, undefined, { WebSocket, welcomeMs: 500 });
+    await start();
+    await until(() => first.ended, 'the end of the first connection');
+    assert.deepEqual(statuses, [{ status: 'connecting' }, LOST], 'said once');
+    await until(() => messages.length > 0, 'a chat message');
+    assert.deepEqual(statuses.at(-1), { status: 'connected', detail: '#streamer' });
+  });
+}
+
+test('no greeting within 10 seconds is a lost connection, and the tries go on with growing pauses', async (t) => {
+  const { opened, statuses, socket, welcome, pass } = await openingTwitch(t);
+  for (const [index, pause] of [1, 2, 4].entries()) {
+    const before = statuses.length;
+    await pass(WELCOME_MS - 1);
+    assert.equal(statuses.length, before, 'nothing is said before the 10 seconds are over');
+    assert.equal(socket(index).closed, false);
+    await pass(1);
+    assert.deepEqual(statuses.slice(before), [LOST]);
+    assert.equal(socket(index).closed, true);
+    await pass(pause * SECOND - 1);
+    assert.equal(opened.length, index + 1, `not before ${pause} s`);
+    await pass(1);
+    assert.equal(opened.length, index + 2, `after ${pause} s`);
+  }
+  await welcome(3);
+  assert.deepEqual(statuses.at(-1), { status: 'connected', detail: '#streamer' });
+});
+
+test('a greeting just in time ends the limit: the connection stays, also when chat is quiet', async (t) => {
+  const { opened, statuses, socket, welcome, pass } = await openingTwitch(t);
+  await pass(WELCOME_MS - 1);
+  await welcome(0);
+  for (let beats = 0; beats < 30; beats++) {
+    await pass(10 * SECOND);
+    socket(0).receive(KEEPALIVE);
+  }
+  assert.equal(opened.length, 1);
+  assert.equal(socket(0).closed, false);
+  assert.deepEqual(statuses, [{ status: 'connecting' }, { status: 'connected', detail: '#streamer' }]);
+});
+
+test('a connection that closes just before the 10 seconds are over counts as lost once, and the next try is not put off', async (t) => {
+  const { opened, statuses, socket, welcome, pass } = await openingTwitch(t);
+  await pass(WELCOME_MS - 1);
+  socket(0).drop();
+  await pass(SECOND);
+  assert.equal(opened.length, 2);
+  await welcome(1);
+  await pass(14 * SECOND);
+  assert.equal(opened.length, 2);
+  assert.deepEqual(statuses.slice(1), [LOST, { status: 'connected', detail: '#streamer' }]);
+});
+
+test('Disconnect while the connection opens: it is closed, and nothing is said or tried after that', async (t) => {
+  const { adapter, opened, statuses, socket, welcome, callsTo, pass } = await openingTwitch(t);
+  adapter.stop();
+  assert.equal(socket(0).closed, true);
+  await welcome(0);
+  socket(0).drop();
+  await pass(2 * HOUR);
+  assert.equal(opened.length, 1);
+  assert.equal(callsTo(VALIDATE).length, 1);
+  assert.equal(callsTo(SUBSCRIBE).length, 0);
+  assert.deepEqual(statuses, [{ status: 'connecting' }]);
+});
+
+test('Disconnect and Connect while the connection opens: the first one neither cuts the new one nor takes its place', async (t) => {
+  const { adapter, opened, statuses, socket, start, welcome, callsTo, pass } = await openingTwitch(t);
+  await pass(5 * SECOND);
+  adapter.stop();
+  await start();
+  await welcome(0, 'OLD');
+  socket(0).drop();
+  assert.equal(callsTo(SUBSCRIBE).length, 0);
+  await pass(WELCOME_MS - 1);
+  assert.equal(opened.length, 2);
+  assert.equal(socket(1).closed, false, 'the new one has its own 10 seconds');
+  await welcome(1);
+  assert.deepEqual(statuses, [{ status: 'connecting' }, { status: 'connecting' }, { status: 'connected', detail: '#streamer' }]);
+});
+
+test('what comes late from a connection that was given up does not touch the next one', async (t) => {
+  const { opened, messages, statuses, socket, welcome, callsTo, pass } = await openingTwitch(t);
+  const lateFromTheFirst = async (): Promise<void> => {
+    await welcome(0, 'LATE');
+    socket(0).receive(twitchChatFrame);
+    socket(0).receive(MOVE);
+    socket(0).drop();
+    await flush();
+  };
+  await pass(WELCOME_MS);
+  await lateFromTheFirst();
+  assert.deepEqual(statuses.at(-1), LOST);
+  await pass(SECOND);
+  await lateFromTheFirst();
+  assert.equal(opened.length, 2, 'the try that was planned, and no other');
+  await welcome(1, 'SESSION2');
+  await lateFromTheFirst();
+  await pass(14 * SECOND);
+  assert.equal(opened.length, 2);
+  assert.equal(socket(1).closed, false);
+  assert.equal(callsTo(SUBSCRIBE).length, 1);
+  assert.equal(messages.length, 0);
+  assert.deepEqual(statuses.at(-1), { status: 'connected', detail: '#streamer' });
+});
+
+// --- the same when Twitch asks the chat to move to another address ---
+
+test('a move that is greeted in time ends the limit, and the new connection stays', async (t) => {
+  const { opened, statuses, socket, welcome, callsTo, pass } = await connectedToTwitch(t);
+  socket(0).receive(MOVE);
+  await pass(WELCOME_MS - 1);
+  await welcome(1);
+  assert.equal(socket(0).closed, true);
+  await pass(14 * SECOND);
+  assert.equal(opened.length, 2);
+  assert.equal(callsTo(SUBSCRIBE).length, 1);
+  assert.deepEqual(statuses.map(({ status }) => status), ['connecting', 'connected', 'connected']);
+});
+
+test('a move that is not greeted within 10 seconds: chat is still read from the old connection until a new one is greeted', async (t) => {
+  const { opened, messages, statuses, socket, welcome, callsTo, pass } = await connectedToTwitch(t);
+  socket(0).receive(MOVE);
+  await pass(WELCOME_MS);
+  assert.deepEqual(statuses.at(-1), LOST);
+  assert.equal(socket(1).closed, true);
+  socket(0).receive(twitchChatFrame);
+  await pass(SECOND);
+  assert.equal(socket(2).url, CHAT_ADDRESS, 'not the address that did not answer');
+  socket(0).receive(twitchChatFrame);
+  assert.equal(messages.length, 2);
+  assert.equal(socket(0).closed, false);
+  await welcome(2, 'SESSION2');
+  assert.equal(socket(0).closed, true);
+  assert.equal(opened.length, 3);
+  assert.equal(callsTo(SUBSCRIBE).length, 2);
+  assert.deepEqual(statuses.at(-1), { status: 'connected', detail: '#streamer' });
+});
+
+test('the old connection closes during a move: a greeting of the new address still connects the chat', async (t) => {
+  const { messages, statuses, socket, welcome, callsTo, pass } = await connectedToTwitch(t);
+  socket(0).receive(MOVE);
+  socket(0).drop();
+  await pass(SECOND - 1);
+  await welcome(1);
+  socket(1).receive(twitchChatFrame);
+  assert.equal(messages.length, 1);
+  assert.equal(callsTo(SUBSCRIBE).length, 1);
+  assert.deepEqual(statuses.at(-1), { status: 'connected', detail: '#streamer' });
+});
+
+test('the old connection closes during a move that hangs: the limit of the move does not touch the connection that came after it', async (t) => {
+  const { opened, statuses, socket, welcome, pass } = await connectedToTwitch(t);
+  socket(0).receive(MOVE);
+  await pass(5 * SECOND);
+  socket(0).drop();
+  await pass(SECOND);
+  await welcome(2, 'SESSION2');
+  await welcome(1, 'LATE');
+  await pass(14 * SECOND);
+  assert.equal(opened.length, 3);
+  assert.equal(socket(2).closed, false);
+  assert.deepEqual(statuses.at(-1), { status: 'connected', detail: '#streamer' });
 });
