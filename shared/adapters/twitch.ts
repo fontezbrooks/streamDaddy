@@ -12,6 +12,8 @@ const CHAT_SCOPE = 'user:read:chat';
 const CHAT_EVENT = 'channel.chat.message';
 const VALIDATE_EVERY_MS = 60 * 60 * 1000; // Twitch requires hourly validation
 const KEEPALIVE_GRACE_MS = 5_000;
+/** How long Twitch has for its greeting, from the start of opening the chat connection. Without it only Node gives up, after minutes. */
+const WELCOME_MS = 10_000;
 const RETRY_BASE_MS = 1_000;
 const RETRY_MAX_MS = 30_000;
 // A token that would run out before the next hourly check is renewed now.
@@ -55,7 +57,7 @@ export interface TwitchConfig {
   channel?: string;
 }
 /** Replaceable for tests. */
-export interface TwitchDeps { fetch?: Fetch; WebSocket?: SocketClass; now?: () => number; /** For every request. */ limitMs?: number }
+export interface TwitchDeps { fetch?: Fetch; WebSocket?: SocketClass; now?: () => number; /** For every request. */ limitMs?: number; /** For Twitch's greeting. */ welcomeMs?: number }
 /** Whose token it is, and the channel whose chat is read. */
 interface Identity { clientId: string; userId: string; broadcasterId: string; login: string }
 
@@ -64,17 +66,19 @@ export function createTwitchAdapter({ accessToken, channel, tokens = { get: () =
   const Socket: SocketClass = deps.WebSocket ?? globalThis.WebSocket;
   const now = deps.now ?? Date.now;
   const limitMs = deps.limitMs ?? REQUEST_MS;
+  const welcomeMs = deps.welcomeMs ?? WELCOME_MS;
   const retired = new WeakSet<Socket>();
   let onMessage: (message: ChatMessage) => void = () => {};
   let onStatus: (status: ChatStatus) => void = () => {};
   let identity: Identity | null = null;
   let current: Socket | null = null;
+  let opening: Socket | null = null; // waits for Twitch's greeting; `current` has had it
   let stopped = true;
   let attempts = 0;
   let run = 0; // each start() gets a number, so work left over from an earlier start gives up
   let lastReauth = -Infinity;
   let keepaliveMs = 0;
-  let keepaliveTimer: NodeJS.Timeout | undefined, retryTimer: NodeJS.Timeout | undefined, validateTimer: NodeJS.Timeout | undefined;
+  let keepaliveTimer: NodeJS.Timeout | undefined, retryTimer: NodeJS.Timeout | undefined, validateTimer: NodeJS.Timeout | undefined, welcomeTimer: NodeJS.Timeout | undefined;
 
   /** Set before a connection is opened, so everything that comes over one can rely on it. */
   const signedInAs = (): Identity => expected(identity, 'a checked sign-in');
@@ -90,10 +94,19 @@ export function createTwitchAdapter({ accessToken, channel, tokens = { get: () =
     clearTimeout(keepaliveTimer);
     clearTimeout(retryTimer);
     clearInterval(validateTimer);
+    retire(opening); // and its timer
+  }
+
+  /** The wait for this connection's greeting is over: it came, or the connection is gone. */
+  function endOpening(socket: Socket): void {
+    if (socket !== opening) return;
+    clearTimeout(welcomeTimer);
+    opening = null;
   }
 
   function retire(socket: Socket | null): void {
     if (!socket) return;
+    endOpening(socket);
     retired.add(socket);
     socket.close();
   }
@@ -193,7 +206,15 @@ export function createTwitchAdapter({ accessToken, channel, tokens = { get: () =
 
   /** @param carriesSubscriptions true when Twitch told us to move to this URL */
   function connect(url: string, carriesSubscriptions: boolean): void {
+    retire(opening); // a newer try takes its place
     const socket = new Socket(url);
+    opening = socket;
+    // The old connection of a move stays: chat is read from it until a new one is greeted.
+    welcomeTimer = setTimeout(() => {
+      retire(socket);
+      scheduleRetry();
+    }, welcomeMs);
+    welcomeTimer.unref?.();
     socket.onmessage = (message) => {
       let frame: unknown;
       try { frame = JSON.parse(String(message.data)); } catch { return; }
@@ -202,6 +223,7 @@ export function createTwitchAdapter({ accessToken, channel, tokens = { get: () =
     };
     socket.onclose = () => {
       if (stopped || retired.has(socket)) return;
+      endOpening(socket);
       if (socket === current) current = null;
       scheduleRetry();
     };
@@ -212,6 +234,7 @@ export function createTwitchAdapter({ accessToken, channel, tokens = { get: () =
     if (stopped || retired.has(socket)) return;
     const type = at(frame, 'metadata', 'message_type');
     if (type === 'session_welcome') {
+      endOpening(socket);
       const previous = current;
       current = socket;
       if (previous && previous !== socket) retire(previous);
