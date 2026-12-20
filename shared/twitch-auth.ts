@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FatalError, type TokenSource } from './adapters/twitch.ts';
 import { at } from './read.ts';
+import { REQUEST_MS } from './request-limit.ts';
 import type { Fetch, Outcome, SignInCode, TwitchSignIn } from './types.ts';
 
 const AUTH_URL = 'https://id.twitch.tv/oauth2';
@@ -20,6 +21,10 @@ const REFRESH_TOKEN_LIFE_MS = 30 * 24 * 60 * 60 * 1000; // Public apps: 30 days
 const DEFAULT_CODE_LIFE_S = 1800;
 const DEFAULT_POLL_S = 5;
 const SLOW_DOWN_S = 5;
+// What a press waits for gets less than REQUEST_MS: a page gives up on the server after 5 seconds (ui/requests.ts), and
+// would then say that the server is stuck and not that Twitch is. Renewing the sign-in keeps the long limit: its token
+// works once, so an answer that is not waited for can cost the sign-in.
+const PRESS_MS = 4_000;
 const PRIVATE_MODE = 0o600;
 const PRIVATE_DIR_MODE = 0o700;
 const APP_FOLDER = 'streamDaddy';
@@ -98,7 +103,7 @@ export interface TwitchAuthConfig {
   tokenFile: string | URL;
 }
 /** Replaceable for tests. */
-export interface TwitchAuthDeps { fetch?: Fetch; sleep?: (ms: number) => Promise<void>; now?: () => number }
+export interface TwitchAuthDeps { fetch?: Fetch; sleep?: (ms: number) => Promise<void>; now?: () => number; /** For every request. */ limitMs?: number }
 export interface TwitchAuth {
   readonly state: TwitchSignIn;
   onChange(listener: (state: TwitchSignIn) => void): void;
@@ -113,6 +118,8 @@ export function createTwitchAuth({ clientId = '', manualToken, tokenFile: tokenL
   const fetchFn: Fetch = deps.fetch ?? globalThis.fetch;
   const sleep = deps.sleep ?? defaultSleep;
   const now = deps.now ?? Date.now;
+  const requestMs = deps.limitMs ?? REQUEST_MS;
+  const pressMs = deps.limitMs ?? PRESS_MS;
   const fixed = manualToken ? 'manual' : clientId ? null : 'unconfigured';
   const listeners: ((state: TwitchSignIn) => void)[] = [];
   let state: TwitchSignIn = { status: fixed ?? 'idle', login: null, message: fixed ? MESSAGES[fixed] : '' };
@@ -129,11 +136,15 @@ export function createTwitchAuth({ clientId = '', manualToken, tokenFile: tokenL
     for (const listener of listeners) listener(state);
   };
 
-  // Answers { network: true } when Twitch could not be reached or is unwell; never throws.
-  async function post(path: string, params: Record<string, string>): Promise<Reply> {
+  // Answers { network: true } when Twitch could not be reached, is unwell or took longer than limitMs; never throws.
+  async function post(path: string, params: Record<string, string>, limitMs: number): Promise<Reply> {
+    const signal = AbortSignal.timeout(limitMs);
     try {
-      const response = await fetchFn(`${AUTH_URL}/${path}`, { method: 'POST', body: new URLSearchParams(params) });
-      const body = await response.json().catch(() => ({}));
+      const response = await fetchFn(`${AUTH_URL}/${path}`, { method: 'POST', body: new URLSearchParams(params), signal });
+      const body = await response.json().catch((error: unknown) => {
+        if (signal.aborted) throw error; // cut off by us: whatever its status was, Twitch has not said why
+        return {};
+      });
       return response.status >= 500 ? { network: true } : { network: false, ok: response.ok, status: response.status, body };
     } catch {
       return { network: true };
@@ -173,7 +184,7 @@ export function createTwitchAuth({ clientId = '', manualToken, tokenFile: tokenL
   }
 
   async function begin(): Promise<Outcome<SignInCode>> {
-    const reply = await post('device', { client_id: clientId, scopes: SCOPE });
+    const reply = await post('device', { client_id: clientId, scopes: SCOPE }, pressMs);
     if (reply.network) return { ok: false, error: MESSAGES.offline };
     if (!reply.ok) return { ok: false, error: MESSAGES.badClient };
     const [deviceCode, userCode, verificationUri] = [at(reply.body, 'device_code'), at(reply.body, 'user_code'), at(reply.body, 'verification_uri')];
@@ -191,7 +202,7 @@ export function createTwitchAuth({ clientId = '', manualToken, tokenFile: tokenL
       await sleep(seconds * 1000);
       if (mine !== attempt) return;
       if (now() >= expiresAt) return forget(MESSAGES.codeExpired);
-      const reply = await post('token', { client_id: clientId, scopes: SCOPE, device_code: deviceCode, grant_type: DEVICE_GRANT });
+      const reply = await post('token', { client_id: clientId, scopes: SCOPE, device_code: deviceCode, grant_type: DEVICE_GRANT }, requestMs);
       if (mine !== attempt) return;
       if (reply.network) { setState({ message: MESSAGES.retrying }); continue; }
       if (reply.ok) {
@@ -214,7 +225,7 @@ export function createTwitchAuth({ clientId = '', manualToken, tokenFile: tokenL
   async function refresh(): Promise<void> {
     const used = tokens;
     if (!used) throw new FatalError(MESSAGES.notConnected);
-    const reply = await post('token', { client_id: clientId, grant_type: 'refresh_token', refresh_token: used.refreshToken });
+    const reply = await post('token', { client_id: clientId, grant_type: 'refresh_token', refresh_token: used.refreshToken }, requestMs);
     if (tokens !== used) throw new FatalError(MESSAGES.notConnected); // disconnected while we waited
     if (reply.network) throw new Error(MESSAGES.offline);
     if (reply.status === 400 || reply.status === 401) {
@@ -264,7 +275,7 @@ export function createTwitchAuth({ clientId = '', manualToken, tokenFile: tokenL
       const old = tokens;
       await forget('');
       // Best effort: the sign-in is already gone from this computer whatever Twitch answers.
-      if (old) await post('revoke', { client_id: clientId, token: old.accessToken });
+      if (old) await post('revoke', { client_id: clientId, token: old.accessToken }, pressMs);
       return { ok: true };
     },
 

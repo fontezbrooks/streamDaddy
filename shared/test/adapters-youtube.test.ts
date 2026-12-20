@@ -6,7 +6,7 @@ import { createYouTubeAdapter, parseYouTubeItem, unitsFor, quotaDay, quotaHours,
 import { startFakeYouTube, type FakeYouTube } from '../dev/fake-youtube.ts';
 import { at, expected } from '../read.ts';
 import type { ChatMessage, ChatStatus, Fetch, StreamedAnswer } from '../types.ts';
-import { detailOf, json, tempFile, tick, until, within } from './helpers.ts';
+import { detailOf, json, serviceThatHangs, SHORT_MS, tempFile, tick, until, WAYS_TO_HANG, within } from './helpers.ts';
 
 // --- YouTube: items follow the LiveChatMessage resource ---
 
@@ -381,6 +381,36 @@ test('YouTube adapter: a network that goes silent without closing anything is no
   await heard(2);
   assert.equal(statuses.at(-1)?.status, 'connected');
   assert.deepEqual(texts(messages), ['Ada !join', 'Bea !rock']);
+});
+
+for (const [what, status] of WAYS_TO_HANG) {
+  test(`YouTube ${what} when the chat is looked for: says so, counts it once, does not repeat it, and a press tries again`, async (t) => {
+    const { network, asked, fetchOr } = await serviceThatHangs(t, status);
+    const statuses: ChatStatus[] = [];
+    const well = async () => json({ items: [{ liveStreamingDetails: { activeLiveChatId: 'CHAT' } }] });
+    const adapter = createYouTubeAdapter({ apiKey: KEY, videoId: 'VID' }, { fetch: fetchOr<StreamedAnswer>(well), limitMs: SHORT_MS });
+    t.after(() => adapter.stop());
+    const press = (): Promise<void> => within(Promise.resolve(adapter.start(() => {}, (said) => statuses.push(said))), 'an end to the search');
+    network.hangs = true;
+    await press();
+    assert.deepEqual(statuses, [{ status: 'connecting' }, { status: 'error', detail: 'Could not reach YouTube.' }]);
+    await tick(3 * SHORT_MS);
+    assert.deepEqual([asked.length, adapter.quota().used], [1, 1], 'YouTube may have had it and charged for it');
+    network.hangs = false;
+    await press();
+    assert.equal(statuses.at(-1)?.status, 'connected');
+    assert.equal(adapter.quota().used, 2);
+  });
+}
+
+test('YouTube adapter: the limit for finding the chat does not close the chat connection', async (t) => {
+  const limitMs = 500; // real time, and long enough to find the chat on a busy computer
+  const { fake, messages, heard } = await listeningTo(t, { limitMs });
+  await tick(limitMs + 100);
+  fake.say('Ada', '!join', T0 + 1_000);
+  await heard(1);
+  assert.deepEqual(texts(messages), ['Ada !join']);
+  assert.equal(fake.reads.length, 1);
 });
 
 test('YouTube adapter: a failure that may pass is forgotten when listening stops, so the next match tries YouTube chat again', async (t) => {

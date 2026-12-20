@@ -8,7 +8,8 @@ import { startFakeTwitch } from '../dev/fake-twitch.ts';
 import { createTwitchAuth, moveSavedSignIn, userSettingsDir, type TwitchAuth, type TwitchAuthConfig, type TwitchAuthDeps } from '../twitch-auth.ts';
 import { createTwitchAdapter } from '../adapters/twitch.ts';
 import { at, expected, isObject, messageOf, textAt } from '../read.ts';
-import { tick, until } from './helpers.ts';
+import { post } from '../ui/requests.ts';
+import { appWith, serviceThatHangs, SHORT_MS, tick, TOKEN, until, WAYS_TO_HANG, within } from './helpers.ts';
 import type { ChatStatus, Fetch, SignInCode } from '../types.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -291,6 +292,84 @@ test('a network failure during refresh keeps the sign-in', async (t) => {
   fake.down = false;
   await auth.tokens.refresh();
   assert.notEqual(saved().refreshToken, before.refreshToken);
+});
+
+// --- Twitch takes a request and then hangs ---
+
+/** A sign-in with a short limit, and a Twitch that can hang. */
+const twitchThatHangs = async (t: TestContext, status?: number) => {
+  const { network, asked, fetchOr } = await serviceThatHangs(t, status);
+  const made = await twitchFor(t);
+  return { ...made, network, asked, auth: made.make({}, { fetch: fetchOr(made.fake.fetch), limitMs: SHORT_MS }) };
+};
+
+for (const [what, status] of WAYS_TO_HANG) {
+  test(`Twitch ${what} when connecting: the streamer is told, and pressing again asks again`, async (t) => {
+    const { network, asked, auth } = await twitchThatHangs(t, status);
+    network.hangs = true;
+    for (const presses of [1, 2]) {
+      const result = await within(auth.connect(), 'an end to the press');
+      assert.equal(result.ok, false);
+      assert.match(result.error, /could not reach twitch/i);
+      assert.equal(auth.state.status, 'idle');
+      assert.equal(asked.length, presses);
+    }
+    network.hangs = false;
+    assert.equal((await auth.connect()).ok, true);
+  });
+
+  test(`Twitch ${what} while the sign-in waits: it is ridden out`, async (t) => {
+    const { fake, network, asked, auth } = await twitchThatHangs(t, status);
+    await auth.connect();
+    network.hangs = true;
+    await until(() => asked.length >= 2, 'another try');
+    assert.equal(auth.state.status, 'pending');
+    assert.match(auth.state.message, /trouble reaching twitch/i);
+    network.hangs = false;
+    fake.approve();
+    await until(() => auth.state.status === 'connected', 'connected');
+    assert.equal(auth.state.message, '');
+  });
+
+  test(`Twitch ${what} when disconnecting: the sign-in is gone from this computer all the same`, async (t) => {
+    const { network, asked, auth, tokenFile, connectAndApprove } = await twitchThatHangs(t, status);
+    await connectAndApprove(auth);
+    network.hangs = true;
+    assert.deepEqual(await within(auth.disconnect(), 'an end to the press'), { ok: true });
+    assert.deepEqual(asked, ['/oauth2/revoke']);
+    assert.equal(existsSync(tokenFile), false);
+  });
+}
+
+// 400 is how Twitch says that a sign-in is over. Cut off in the middle it says nothing yet.
+for (const [what, status] of [...WAYS_TO_HANG, ['stops in the middle of a refusal', 400]] as const) {
+  test(`Twitch ${what} when the sign-in is renewed: the saved one is kept, and the next try renews it`, async (t) => {
+    const { network, asked, auth, saved, connectAndApprove } = await twitchThatHangs(t, status);
+    await connectAndApprove(auth);
+    const before = saved();
+    network.hangs = true;
+    await assert.rejects(within(auth.tokens.refresh(), 'an end to the renewal'), (error) => !at(error, 'fatal') && /could not reach twitch/i.test(messageOf(error)));
+    assert.equal(asked.length, 1, 'the one-time token is not sent again by itself');
+    assert.equal(auth.state.status, 'connected');
+    assert.equal(auth.tokens.get(), before.accessToken);
+    assert.deepEqual(saved(), before);
+    network.hangs = false;
+    await auth.tokens.refresh();
+    assert.notEqual(saved().refreshToken, before.refreshToken);
+  });
+}
+
+test('a press on the page waits longer for the server than the server waits for Twitch, so the page shows what is wrong', async (t) => {
+  const { make } = await twitchFor(t);
+  const limits: number[] = [];
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => { limits.push(ms); return timeout(ms); });
+  const auth = make({}, { fetch: async () => { throw new TypeError('fetch failed'); } });
+  const { base } = await appWith(t, { twitch: { auth } });
+  const { error } = await post('twitch-connect', {}, { base, token: TOKEN });
+  assert.match(String(error), /could not reach twitch/i);
+  const [page, server] = limits;
+  assert.ok(expected(server, 'a limit of the server') + 500 <= expected(page, 'a limit of the page'), `${limits}`);
 });
 
 test('disconnect revokes the token at Twitch, deletes the file and stops', async (t) => {

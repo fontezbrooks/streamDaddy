@@ -136,6 +136,7 @@ shared/
   start.ts, prepare.ts       `bun run start`: install and build what is out of date, then start
   server.ts, pages.ts        HTTP server, live updates, control protection, saved settings; which address shows which page
   adapters/, twitch-auth.ts  simulator, Twitch, YouTube; Connect Twitch
+  request-limit.ts           how long a request to Twitch or YouTube may take
   youtube-link.ts            finds the video id in a pasted link
   rules.ts, rng.ts           what every game's rules use
   types.ts, read.ts          the types the modules share; reading data from outside, which could be anything

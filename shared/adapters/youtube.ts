@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { at, entryOf, expected, listAt, messageOf, textAt } from '../read.ts';
+import { REQUEST_MS } from '../request-limit.ts';
 import type { ChatAdapter, ChatMessage, ChatStatus, Fetch, Quota, StreamedAnswer } from '../types.ts';
 
 // YouTube Data API v3: public live chats can be read with an API key.
@@ -189,6 +190,8 @@ export interface YouTubeDeps {
   /** Where the day's count of quota units is kept. */
   quotaFile?: string;
   maxOpenMs?: number;
+  /** For finding the chat. */
+  limitMs?: number;
 }
 export interface YouTubeAdapter extends ChatAdapter {
   readonly video: string | null;
@@ -203,6 +206,7 @@ export function createYouTubeAdapter({ apiKey, videoId }: YouTubeConfig, deps: Y
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); }));
   const apiUrl = deps.apiUrl ?? API_URL;
   const maxOpenMs = deps.maxOpenMs ?? MAX_OPEN_MS;
+  const limitMs = deps.limitMs ?? REQUEST_MS;
   let onMessage: (message: ChatMessage) => void = () => {};
   let onStatus: (status: ChatStatus) => void = () => {};
   let video = videoId ?? null;
@@ -388,8 +392,9 @@ export function createYouTubeAdapter({ apiKey, videoId }: YouTubeConfig, deps: Y
       if (!video) return say('off', NO_STREAM);
       onStatus({ status: 'connecting' });
       try {
-        const response = await request('videos', { part: 'liveStreamingDetails', id: video }, UNITS_TO_FIND_CHAT);
-        const found = at(await response.json(), 'items', 0);
+        const response = await request('videos', { part: 'liveStreamingDetails', id: video }, UNITS_TO_FIND_CHAT, AbortSignal.timeout(limitMs));
+        const answer = await response.json().catch(() => { throw new Failure(UNREACHABLE); });
+        const found = at(answer, 'items', 0);
         if (mine !== starts) return;
         liveChatId = textAt(found, 'liveStreamingDetails', 'activeLiveChatId') ?? null;
         if (!liveChatId) throw new Error(whyNoChat(found));
