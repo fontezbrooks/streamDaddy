@@ -3,7 +3,7 @@
 // package.json do not run it.
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -104,8 +104,19 @@ export type App = ReturnType<typeof createApp>;
 export type ReadState = () => Promise<PublicState>;
 export const TOKEN = 'test-token';
 
+/** The folders `tempDir` made in this test file. Each test file is a process of its own, so they go when it ends. */
+const tempDirs: string[] = [];
+process.once('exit', () => { for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true }); });
+
+/** A new empty folder in the temp folder, its name starting with `prefix`. It is removed when the test file ends. */
+export const tempDir = (prefix: string): string => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+};
+
 /** A file in a new folder of its own. The file is not there yet. */
-export const tempFile = (name: string): string => join(mkdtempSync(join(tmpdir(), 'streamdaddy-')), name);
+export const tempFile = (name: string): string => join(tempDir('streamdaddy-'), name);
 
 /** The first message in what /events sent. */
 export const stateIn = (text: string): PublicState => publicState(JSON.parse(expected(text.match(/^data: (.*)$/m)?.[1], 'a message')));

@@ -211,8 +211,8 @@ export function typingInto(fake: Pick<FakeYouTube, 'say'>, adapter: ChatAdapter)
 }
 
 if (import.meta.main) {
-  const { mkdtempSync, writeFileSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+  const { constants, tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const { prepare } = await import('../prepare.ts');
   const { createApp } = await import('../server.ts');
@@ -220,7 +220,11 @@ if (import.meta.main) {
   prepare();
   const fake = await startFakeYouTube({ pollingIntervalMillis: 5_000 });
   // USED=9950 starts the day's count of quota units there, to see the warning.
-  const quotaFile = join(mkdtempSync(join(tmpdir(), 'streamdaddy-fake-youtube-')), 'quota.json');
+  const quotaDir = mkdtempSync(join(tmpdir(), 'streamdaddy-fake-youtube-'));
+  const quotaFile = join(quotaDir, 'quota.json');
+  // The folder goes when this stops. Ctrl-C would end it without an exit, so it exits the normal way, with the same code.
+  process.once('exit', () => rmSync(quotaDir, { recursive: true, force: true }));
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => process.exit(128 + constants.signals[signal]));
   if (process.env.USED) writeFileSync(quotaFile, JSON.stringify({ day: quotaDay(Date.now()), used: Number(process.env.USED) }));
   const app = createApp({ adapters: [createYouTubeAdapter({ apiKey: 'fake-key' }, { apiUrl: fake.apiUrl, quotaFile })] });
   await app.listen(Number(process.env.PORT) || 4749);

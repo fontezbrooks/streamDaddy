@@ -3,14 +3,13 @@
 // page loads itself again when the server was restarted, and the buttons and forms of both dashboards do what they say.
 import { after, before, test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type Page, type Route } from 'playwright-core';
 import { at } from '../../read.ts';
 import { createApp } from '../../server.ts';
-import { firstMessage, tick, TOKEN, until } from '../helpers.ts';
+import { firstMessage, tempDir, tick, TOKEN, until } from '../helpers.ts';
 import { sameAsRecorded } from '../recorded.ts';
 import { look } from './look.ts';
 
@@ -266,7 +265,7 @@ for (const { path, ...size } of VIEWS) {
   });
 
   test(`${path} stays as it is when the page of the other game is not built: it does not load itself over and over`, { timeout: 60_000 }, async (t) => {
-    const pagesDir = mkdtempSync(join(tmpdir(), 'streamdaddy-pages-'));
+    const pagesDir = tempDir('streamdaddy-pages-');
     cpSync(fileURLToPath(new URL('../../../dist', import.meta.url)), pagesDir, { recursive: true });
     rmSync(join(pagesDir, 'games/rock-paper-scissors/web/stage.html'));
     const server = await serve(t, { pagesDir });
@@ -289,7 +288,7 @@ for (const { game, paths } of [
   { game: 'rps', paths: ['/full', '/overlay', '/rps'] },
 ]) {
   test(`with ${game} selected, every page loads itself again when the server was restarted`, { timeout: 60_000 }, async (t) => {
-    const settingsFile = join(mkdtempSync(join(tmpdir(), 'streamdaddy-pages-')), 'settings.json');
+    const settingsFile = join(tempDir('streamdaddy-pages-'), 'settings.json');
     writeFileSync(settingsFile, JSON.stringify({ game }));
     const first = await serve(t, { settingsFile });
     const pages = await Promise.all(paths.map(async (path) => ({ path, page: (await open(t, first.base, path)).page })));
