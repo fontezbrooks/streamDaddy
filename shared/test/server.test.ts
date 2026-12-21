@@ -1,8 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { existsSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SETTINGS_FILE, OLD_TWITCH_TOKEN_FILE } from '../server.ts';
@@ -10,11 +9,11 @@ import { startFakeTwitch } from '../dev/fake-twitch.ts';
 import { createTwitchAuth } from '../twitch-auth.ts';
 import { createTwitchAdapter } from '../adapters/twitch.ts';
 import { at, expected, isObject, textAt } from '../read.ts';
-import { appWith, firstMessage, reasonOf, said, stateIn, tempFile, tick, TOKEN, trapdoorsIn, until, type ReadState } from './helpers.ts';
+import { appWith, firstMessage, reasonOf, said, stateIn, tempDir, tempFile, tick, TOKEN, trapdoorsIn, until, type ReadState } from './helpers.ts';
 import type { ChatAdapter, ChatState } from '../types.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const tempFolder = (): string => mkdtempSync(join(tmpdir(), 'streamdaddy-pages-'));
+const tempFolder = (): string => tempDir('streamdaddy-pages-');
 
 /**
  * Stands in for the built pages, so these tests need no build: each file says which page it is and has a place for the

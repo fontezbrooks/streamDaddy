@@ -1,15 +1,14 @@
 // Everything here runs against dev/fake-twitch.ts, a local stand-in. Nothing talks to the real Twitch.
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, statSync, existsSync, readdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync, statSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { startFakeTwitch } from '../dev/fake-twitch.ts';
 import { createTwitchAuth, moveSavedSignIn, userSettingsDir, type TwitchAuth, type TwitchAuthConfig, type TwitchAuthDeps } from '../twitch-auth.ts';
 import { createTwitchAdapter } from '../adapters/twitch.ts';
 import { at, expected, isObject, messageOf, textAt } from '../read.ts';
 import { post } from '../ui/requests.ts';
-import { appWith, serviceThatHangs, SHORT_MS, tick, TOKEN, until, WAYS_TO_HANG, within } from './helpers.ts';
+import { appWith, serviceThatHangs, SHORT_MS, tick, tempDir, TOKEN, until, WAYS_TO_HANG, within } from './helpers.ts';
 import type { ChatStatus, Fetch, SignInCode } from '../types.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -17,7 +16,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** A stand-in for Twitch, an empty folder and a clock, for one test. `make` makes the sign-in; made again, it is the one after a restart. */
 const twitchFor = async (t: TestContext) => {
   const fake = await startFakeTwitch({ interval: 0 });
-  const dir = mkdtempSync(join(tmpdir(), 'streamdaddy-'));
+  const dir = tempDir('streamdaddy-');
   const tokenFile = join(dir, 'tokens.json');
   let clock = Date.now();
   let made: readonly TwitchAuth[] = [];

@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { prepare } from '../prepare.ts';
+import { tempDir } from './helpers.ts';
 
 /** A small copy of the repo, and stand-ins for installing and building. `fails` names the steps that do not work. */
 function checkout() {
-  const root = mkdtempSync(join(tmpdir(), 'streamdaddy-start-'));
+  const root = tempDir('streamdaddy-start-');
   const put = (file: string, text: string): void => { mkdirSync(dirname(join(root, file)), { recursive: true }); writeFileSync(join(root, file), text); };
   for (const file of ['package.json', 'bun.lock', 'shared/package.json', 'games/trapdoors/package.json', 'games/rock-paper-scissors/package.json', 'tsconfig.json', 'vite.config.ts',
     'shared/ui/tokens.css', 'shared/home/main.tsx', 'games/trapdoors/web/src/main.tsx', 'games/rock-paper-scissors/web/src/main.tsx', 'shared/server.ts']) put(file, file);
